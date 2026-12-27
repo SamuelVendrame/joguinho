@@ -20,13 +20,13 @@ const CRASH_DV := 13.0         # batida de frente/lado (m/s perdidos num tick) q
 const CRASH_DV_FALL := 24.0   # pancada vertical (queda alta) que ejeta
 const TIP_LIMIT := 0.2         # quao tombada a cadeira pode ficar
 const TIP_TIME := 1.3          # por quanto tempo tombada antes de ejetar
-const UPRIGHT_K := 380.0       # forca que mantem a cadeira em pe, alinhada ao chao (0 = desliga)
+const UPRIGHT_K := 260.0       # forca que mantem a cadeira em pe, alinhada ao chao (0 = desliga)
 const UPRIGHT_DAMP := 25.0     # amortecimento do balanco
 const CHAIR_FRICTION := 0.04   # rodinha escorregadia
 const GHOST_MIN_SPEED := 6.0    # so trata "quina invisivel" acima dessa velocidade
 const GHOST_MIN_DV := 3.5       # ...e se a freada num tick for maior que isso
 const KNOCK_PUSH := 90.0       # empurrao na cadeira no tiro de longe (knockdown)
-const CHAIR_DAMP := 0.09       # freio do ar: menor = mantem mais o embalo em plano e subida
+const CHAIR_DAMP := 0.22       # freio do ar: menor = mantem mais o embalo em plano e subida
 const HOP_FORCE := 14.0        # pulinho do boneco caido
 const BLAST_KICK := 28.0       # quao longe o tiro de escopeta arremessa
 const BLAST_LIFT := 12.0       # quao alto

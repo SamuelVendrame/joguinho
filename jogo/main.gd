@@ -96,6 +96,8 @@ var dyn_refresh := 0
 
 # Escopeta
 const GUN_SHELLS := 2
+const RESPAWN_BACK := 14.0  # metros pra tras do ultimo ponto seguro ao voltar pra pista
+const OUT_LIMIT := 1.2      # segundos fora da pista (ou em cima da parede) ate voltar
 const KILL_RANGE := 20.0   # ate essa distancia (m) o tiro despedaca
 const SHOT_SPREAD := 0.06  # espalhamento dos chumbos (menor = mais preciso)
 const AIM_SENS := 0.0032   # sensibilidade do mouse em primeira pessoa
@@ -109,6 +111,8 @@ const PICKUP_SPOTS := [
 	[23, 0.6, 0.0], [24, 0.5, 4.0],
 ]
 var pickups: Array = []          # {node, active, timer}
+var safe_z := {}             # jogador -> z do ultimo ponto seguro na pista
+var out_time := {}           # jogador -> segundos seguidos fora da pista
 var pending_shots: Array = []    # [jogador, direcao]
 var pending_kicks: Array = []    # jogadores que pediram pernada
 var aiming := false
@@ -910,6 +914,8 @@ func _clear_players() -> void:
 	for p in players:
 		p.queue_free()
 	players.clear()
+	safe_z.clear()
+	out_time.clear()
 	joined.clear()
 	bars.clear()
 	for c in bars_box.get_children():
@@ -938,6 +944,8 @@ func _restart() -> void:
 		pk["active"] = true
 		pk["timer"] = 0.0
 	pending_shots.clear()
+	safe_z.clear()
+	out_time.clear()
 	pending_kicks.clear()
 	perks.reset()
 	pads.reset()
@@ -952,10 +960,24 @@ func _race() -> void:
 			continue
 		var f: Vector3 = p.focus_position()
 		var ground := _track_point(f.z)
-		if f.y < ground.y - 12.0 or absf(f.x) > TRACK_W / 2.0 + 70.0:
-			p.respawn(_track_point(p.chair.global_position.z) + Vector3.UP * 1.5)
+		var cpos: Vector3 = p.chair.global_position
+		var cground := _track_point(cpos.z)
+		var inside: bool = absf(cpos.x) < TRACK_W / 2.0 - 0.05 and absf(cpos.y - cground.y) < 6.0
+		# ultimo ponto seguro: sentado, dentro da pista e perto do chao
+		if p.seated and inside and absf(cpos.y - cground.y) < 2.5:
+			safe_z[p] = cpos.z
+			out_time[p] = 0.0
+		elif p.seated and not inside:
+			out_time[p] = out_time.get(p, 0.0) + get_process_delta_time()
+		# caiu da pista, saiu voando pra longe ou ficou tempo demais por fora/em cima da parede:
+		# volta pra tras do ultimo ponto seguro (cair nao pode ser atalho)
+		if f.y < ground.y - 12.0 or absf(f.x) > TRACK_W / 2.0 + 70.0 or out_time.get(p, 0.0) > OUT_LIMIT:
+			var back_z: float = minf(safe_z.get(p, cpos.z) + RESPAWN_BACK, -6.0)
+			p.respawn(_track_point(back_z) + Vector3.UP * 1.5)
+			out_time[p] = 0.0
 			continue
-		if p.seated and p.chair.global_position.z < finish_z:
+		# so vence quem cruza a chegada por dentro da pista
+		if p.seated and inside and cpos.z < finish_z:
 			state = DONE
 			winner_index = p.index
 			if net_mode == "host":

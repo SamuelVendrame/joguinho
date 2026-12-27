@@ -145,19 +145,19 @@ static func build_chair(chair: RigidBody3D, color: Color) -> void:
 	# pistao
 	cyl(chair, 0.055, 0.055, 0.16, Vector3(0.0, 0.24, 0.0), dark)
 	cyl(chair, 0.035, 0.035, 0.3, Vector3(0.0, 0.38, 0.0), metal)
-	# assento estofado
+	# assento: almofada reta com a frente arredondada
 	box(chair, Vector3(0.66, 0.05, 0.66), Vector3(0.0, 0.5, 0.0), dark)
-	sphere(chair, 0.5, Vector3(0.0, 0.57, 0.0), cloth, Vector3(0.92, 0.17, 0.92))
-	# encosto curvo (tres gomos) e a haste que segura ele
-	box(chair, Vector3(0.06, 0.5, 0.05), Vector3(0.0, 0.74, 0.47), dark)
-	sphere(chair, 0.5, Vector3(0.0, 1.1, 0.43), cloth, Vector3(0.52, 0.8, 0.12))
-	sphere(chair, 0.5, Vector3(-0.33, 1.1, 0.385), cloth_dark, Vector3(0.3, 0.74, 0.11)).rotation.y = 0.42
-	sphere(chair, 0.5, Vector3(0.33, 1.1, 0.385), cloth_dark, Vector3(0.3, 0.74, 0.11)).rotation.y = -0.42
-	# bracos da cadeira
-	for s in [-1.0, 1.0]:
-		var sf: float = s
-		box(chair, Vector3(0.045, 0.26, 0.045), Vector3(0.47 * sf, 0.72, 0.08), dark)
-		box(chair, Vector3(0.09, 0.04, 0.36), Vector3(0.47 * sf, 0.86, 0.02), dark)
+	box(chair, Vector3(0.8, 0.11, 0.72), Vector3(0.0, 0.58, 0.03), cloth)
+	cyl(chair, 0.055, 0.055, 0.8, Vector3(0.0, 0.58, -0.33), cloth, Vector3(0.0, 0.0, PI / 2.0))
+	# haste que liga o assento ao encosto
+	box(chair, Vector3(0.1, 0.42, 0.05), Vector3(0.0, 0.72, 0.46), dark)
+	# encosto: uma peca so, alta, com topo arredondado e faixa no meio
+	box(chair, Vector3(0.7, 0.72, 0.1), Vector3(0.0, 1.1, 0.42), cloth)
+	cyl(chair, 0.05, 0.05, 0.7, Vector3(0.0, 1.46, 0.42), cloth, Vector3(0.0, 0.0, PI / 2.0))
+	box(chair, Vector3(0.2, 0.74, 0.012), Vector3(0.0, 1.1, 0.366), cloth_dark)
+	# apoio de cabeca
+	box(chair, Vector3(0.36, 0.16, 0.09), Vector3(0.0, 1.58, 0.42), cloth_dark)
+	cyl(chair, 0.045, 0.045, 0.36, Vector3(0.0, 1.66, 0.42), cloth_dark, Vector3(0.0, 0.0, PI / 2.0))
 
 
 static func _col(body: Node3D, shape: Shape3D, pos: Vector3) -> void:
