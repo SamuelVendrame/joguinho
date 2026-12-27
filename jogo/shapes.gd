@@ -2,11 +2,12 @@ extends RefCounted
 # Ajudantes para montar formas simples (malha + colisao) direto no codigo.
 
 
+const Estilo = preload("res://estilo.gd")
+
+
+# Material de desenho animado (estilo.gd). Um por malha, pra dar pra recolorir depois.
 static func mat(col: Color) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.roughness = 0.8
-	return m
+	return Estilo.toon(col)
 
 
 static func box(parent: Node3D, size: Vector3, pos: Vector3, col: Color, collide: bool = true, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
@@ -25,6 +26,9 @@ static func cyl(parent: Node3D, radius: float, height: float, pos: Vector3, col:
 	mesh.top_radius = radius
 	mesh.bottom_radius = radius
 	mesh.height = height
+	# menos lados nas pecas pequenas: o contorno esconde as quinas e o jogo fica mais leve
+	mesh.radial_segments = 12 if radius < 0.12 else (20 if radius < 0.5 else 32)
+	mesh.rings = 1
 	var shape: Shape3D = null
 	if collide:
 		var cs := CylinderShape3D.new()
@@ -38,6 +42,8 @@ static func ball(parent: Node3D, radius: float, pos: Vector3, col: Color, collid
 	var mesh := SphereMesh.new()
 	mesh.radius = radius
 	mesh.height = radius * 2.0
+	mesh.radial_segments = 10 if radius < 0.08 else (16 if radius < 0.3 else 32)
+	mesh.rings = mesh.radial_segments / 2
 	var shape: Shape3D = null
 	if collide:
 		var ss := SphereShape3D.new()

@@ -27,14 +27,20 @@ const SHOE := Color(0.16, 0.13, 0.12)
 const CHAIR_DARK := Color(0.15, 0.15, 0.18)
 const CHAIR_METAL := Color(0.62, 0.63, 0.68)
 
+const Estilo = preload("res://estilo.gd")
+
 
 # ---------------------------------------------------------------- pecas basicas
 
-static func mat(col: Color, rough: float = 0.8) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.roughness = rough
-	return m
+# Material de desenho animado (estilo.gd). "_rough" ficou so pra nao quebrar quem chama:
+# no estilo toon nao tem brilho, entao a rugosidade nao muda nada.
+static func mat(col: Color, _rough: float = 0.8) -> StandardMaterial3D:
+	return Estilo.toon(col, false)   # false = sem sombra projetada em cima do boneco/cadeira
+
+
+# Pecas miudas ou de enfeite: sem contorno (nao aparece e custa desenho).
+static func _plain(mi: MeshInstance3D) -> MeshInstance3D:
+	return Estilo.no_outline(mi)
 
 
 static func _put(parent: Node3D, mesh: Mesh, pos: Vector3, material: Material, rot: Vector3 = Vector3.ZERO, scl: Vector3 = Vector3.ONE) -> MeshInstance3D:
@@ -45,6 +51,7 @@ static func _put(parent: Node3D, mesh: Mesh, pos: Vector3, material: Material, r
 	mi.rotation = rot
 	mi.scale = scl
 	parent.add_child(mi)
+	Estilo.outline(mi, Estilo.W_CHAR)   # tudo que sai daqui ja nasce com contorno
 	return mi
 
 
@@ -131,7 +138,6 @@ static func build_chair(chair: RigidBody3D, color: Color) -> void:
 
 	var dark := mat(CHAIR_DARK, 0.6)
 	var metal := mat(CHAIR_METAL, 0.3)
-	metal.metallic = 0.7
 	var cloth := mat(color, 0.95)
 	var cloth_dark := mat(color.darkened(0.25), 0.95)
 
@@ -154,7 +160,7 @@ static func build_chair(chair: RigidBody3D, color: Color) -> void:
 	# encosto: uma peca so, alta, com topo arredondado e faixa no meio
 	box(chair, Vector3(0.7, 0.72, 0.1), Vector3(0.0, 1.1, 0.42), cloth)
 	cyl(chair, 0.05, 0.05, 0.7, Vector3(0.0, 1.46, 0.42), cloth, Vector3(0.0, 0.0, PI / 2.0))
-	box(chair, Vector3(0.2, 0.74, 0.012), Vector3(0.0, 1.1, 0.366), cloth_dark)
+	_plain(box(chair, Vector3(0.2, 0.74, 0.012), Vector3(0.0, 1.1, 0.366), cloth_dark))
 	# apoio de cabeca
 	box(chair, Vector3(0.36, 0.16, 0.09), Vector3(0.0, 1.58, 0.42), cloth_dark)
 	cyl(chair, 0.045, 0.045, 0.36, Vector3(0.0, 1.66, 0.42), cloth_dark, Vector3(0.0, 0.0, PI / 2.0))
@@ -176,8 +182,8 @@ static func build_dummy(p, dummy: Node3D, skin: Color, shirt: Color, pants: Colo
 	sphere(torso, 0.085, Vector3(-0.2, 0.2, 0.0), shirt_mat)
 	sphere(torso, 0.085, Vector3(0.2, 0.2, 0.0), shirt_mat)
 	var white := mat(Color(0.96, 0.96, 0.96))
-	sphere(torso, 0.022, Vector3(0.0, 0.1, -0.125), white)
-	sphere(torso, 0.022, Vector3(0.0, -0.04, -0.128), white)
+	_plain(sphere(torso, 0.022, Vector3(0.0, 0.1, -0.125), white))
+	_plain(sphere(torso, 0.022, Vector3(0.0, -0.04, -0.128), white))
 	_limb(p, "neck", cyl(torso, 0.06, 0.065, 0.14, Vector3(0.0, 0.34, 0.0), mat(skin)), "skin")
 	_limb(p, "hips", capsule(torso, 0.125, 0.42, Vector3(0.0, -0.29, 0.0), mat(pants), Vector3(0.0, 0.0, PI / 2.0)), "pants")
 
@@ -226,16 +232,16 @@ static func build_face(head: Node3D, r: float, skin_mat: Material) -> Dictionary
 	var face := {"eyes": [], "pupils": [], "brows": [], "brow_y": 0.0}
 	for s in [-1.0, 1.0]:
 		var sf: float = s
-		var eye := sphere(head, EYE_R * k, Vector3(EYE_GAP * k * sf, 0.04 * k, -r * 0.86), white, Vector3(1.0, 1.0, 0.6))
-		var pupil := sphere(eye, EYE_R * k * 0.45, Vector3(0.0, 0.0, -EYE_R * k * 0.82), black, Vector3(1.0, 1.0, 0.5))
-		var brow := box(head, Vector3(0.095, 0.024, 0.03) * k, Vector3(EYE_GAP * k * sf, 0.125 * k, -r * 0.9), black, Vector3(0.0, 0.0, -0.22 * sf))
+		var eye := _plain(sphere(head, EYE_R * k, Vector3(EYE_GAP * k * sf, 0.04 * k, -r * 0.86), white, Vector3(1.0, 1.0, 0.6)))
+		var pupil := _plain(sphere(eye, EYE_R * k * 0.45, Vector3(0.0, 0.0, -EYE_R * k * 0.82), black, Vector3(1.0, 1.0, 0.5)))
+		var brow := _plain(box(head, Vector3(0.095, 0.024, 0.03) * k, Vector3(EYE_GAP * k * sf, 0.125 * k, -r * 0.9), black, Vector3(0.0, 0.0, -0.22 * sf)))
 		face["eyes"].append(eye)
 		face["pupils"].append(pupil)
 		face["brows"].append(brow)
-		sphere(head, 0.05 * k, Vector3(r * 0.97 * sf, 0.0, 0.01), skin_mat, Vector3(0.5, 1.0, 0.8))
+		Estilo.outline(sphere(head, 0.05 * k, Vector3(r * 0.97 * sf, 0.0, 0.01), skin_mat, Vector3(0.5, 1.0, 0.8)), Estilo.W_FINE)
 	face["brow_y"] = 0.125 * k
-	sphere(head, 0.035 * k, Vector3(0.0, -0.02 * k, -r * 1.0), skin_mat)
-	face["mouth"] = sphere(head, 0.05 * k, Vector3(0.0, -0.105 * k, -r * 0.88), black, Vector3(1.1, 0.22, 0.4))
+	Estilo.outline(sphere(head, 0.035 * k, Vector3(0.0, -0.02 * k, -r * 1.0), skin_mat), Estilo.W_FINE)
+	face["mouth"] = _plain(sphere(head, 0.05 * k, Vector3(0.0, -0.105 * k, -r * 0.88), black, Vector3(1.1, 0.22, 0.4)))
 	return face
 
 
@@ -269,14 +275,13 @@ static func build_extinguisher(nozzle: Node3D) -> void:
 	var red := mat(Color(0.85, 0.1, 0.1), 0.35)
 	var black := mat(Color(0.08, 0.08, 0.09), 0.5)
 	var metal := mat(CHAIR_METAL, 0.3)
-	metal.metallic = 0.7
 	cyl(nozzle, 0.1, 0.1, 0.46, Vector3(0.0, 0.0, 0.5), red, lying)                 # cilindro
 	sphere(nozzle, 0.1, Vector3(0.0, 0.0, 0.27), red, Vector3(1.0, 1.0, 0.6))        # fundo arredondado
 	sphere(nozzle, 0.1, Vector3(0.0, 0.0, 0.73), red, Vector3(1.0, 1.0, 0.7))        # ombro
 	cyl(nozzle, 0.102, 0.102, 0.07, Vector3(0.0, 0.0, 0.52), mat(Color(0.95, 0.85, 0.2)), lying)  # faixa/rotulo
 	cyl(nozzle, 0.04, 0.045, 0.1, Vector3(0.0, 0.0, 0.82), metal, lying)             # valvula
 	box(nozzle, Vector3(0.03, 0.035, 0.2), Vector3(0.0, 0.075, 0.8), black, Vector3(0.25, 0.0, 0.0))  # gatilho
-	sphere(nozzle, 0.028, Vector3(0.05, 0.05, 0.8), mat(Color(0.95, 0.95, 0.95)))    # manometro
+	_plain(sphere(nozzle, 0.028, Vector3(0.05, 0.05, 0.8), mat(Color(0.95, 0.95, 0.95))))    # manometro
 	cyl(nozzle, 0.026, 0.026, 0.14, Vector3(0.0, 0.0, 0.92), black, lying)           # mangueira
 	cyl(nozzle, 0.035, 0.075, 0.14, Vector3(0.0, 0.0, 1.04), black, lying)           # difusor (corneta)
 
@@ -285,7 +290,6 @@ static func build_extinguisher(nozzle: Node3D) -> void:
 static func build_gun(gun: Node3D) -> void:
 	var lying := Vector3(PI / 2.0, 0.0, 0.0)
 	var steel := mat(Color(0.12, 0.12, 0.13), 0.35)
-	steel.metallic = 0.6
 	var wood := mat(Color(0.45, 0.27, 0.12), 0.7)
 	for s in [-1.0, 1.0]:
 		var sf: float = s
@@ -294,7 +298,7 @@ static func build_gun(gun: Node3D) -> void:
 	box(gun, Vector3(0.08, 0.055, 0.26), Vector3(0.0, -0.035, -0.2), wood)           # telha (onde segura)
 	box(gun, Vector3(0.07, 0.12, 0.3), Vector3(0.0, -0.035, 0.44), wood, Vector3(-0.12, 0.0, 0.0))  # coronha
 	box(gun, Vector3(0.015, 0.05, 0.07), Vector3(0.0, -0.065, 0.2), steel)           # guarda-mato
-	box(gun, Vector3(0.012, 0.03, 0.012), Vector3(0.0, 0.06, -0.58), steel)          # massa de mira
+	_plain(box(gun, Vector3(0.012, 0.03, 0.012), Vector3(0.0, 0.06, -0.58), steel))          # massa de mira
 
 
 # ---------------------------------------------------------------- pedacos do ragdoll

@@ -4,6 +4,7 @@ extends Node3D
 # As funcoes "static" sao chamadas pelo player.gd e mexem na fisica do jogador.
 
 const Shapes = preload("res://shapes.gd")
+const Estilo = preload("res://estilo.gd")
 
 # ---- Tipos ----
 const NONE := 0
@@ -49,6 +50,8 @@ const PERK_RADIUS := 2.0         # distancia pra pegar
 const PERK_RESPAWN := 10.0       # tempo pro perk reaparecer (s)
 const PERK_SEED := 4242
 const ICON_SCALE := 1.25         # tamanho dos icones dos perks na pista
+const ICON_GLOW := 0.45          # brilho proprio dos icones (0 = so a luz do sol; 1.2 = como era antes, sem sombra)
+const ICON_OUTLINE := 0.035      # espessura do contorno preto dos icones (m)
 const MAX_SPOTS := 60            # limite da mascara de rede
 
 var main
@@ -274,13 +277,9 @@ func _point_at(dist: float) -> Vector3:
 	return last
 
 
+# Cor de desenho animado com um pouco de brilho proprio (estilo.gd).
 func _glow(col: Color) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = col
-	m.emission_enabled = true
-	m.emission = col
-	m.emission_energy_multiplier = 1.2
-	return m
+	return Estilo.toon_glow(col, ICON_GLOW)
 
 
 func _mesh(parent: Node3D, mesh: Mesh, pos: Vector3, col: Color, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
@@ -290,6 +289,7 @@ func _mesh(parent: Node3D, mesh: Mesh, pos: Vector3, col: Color, rot: Vector3 = 
 	mi.position = pos
 	mi.rotation = rot
 	parent.add_child(mi)
+	Estilo.outline(mi, ICON_OUTLINE)
 	return mi
 
 
@@ -300,10 +300,13 @@ func _pickup_model(node: Node3D, type: int) -> void:
 	disc.top_radius = 0.9
 	disc.bottom_radius = 0.9
 	disc.height = 0.05
-	_mesh(node, disc, Vector3(0.0, -0.9, 0.0), Color(0.95, 0.95, 1.0))
+	var base := Estilo.no_outline(_mesh(node, disc, Vector3(0.0, -0.9, 0.0), Color(0.95, 0.95, 1.0)))
+	base.material_override.disable_receive_shadows = false  # o disco do chao mostra a sombra do icone
 	var ring := TorusMesh.new()
 	ring.inner_radius = 0.8
 	ring.outer_radius = 0.95
+	ring.rings = 40
+	ring.ring_segments = 8
 	_mesh(node, ring, Vector3(0.0, -0.85, 0.0), col)
 	var icon := Node3D.new()
 	icon.scale = Vector3.ONE * ICON_SCALE
@@ -317,8 +320,9 @@ func _pickup_model(node: Node3D, type: int) -> void:
 			_cyl(icon, 0.5, 0.5, 0.14, Vector3.ZERO, col, Vector3(PI / 2.0, 0.0, 0.0))
 			for side in [-1.0, 1.0]:
 				var sf: float = side
-				_box(icon, Vector3(0.16, 0.6, 0.05), Vector3(0.0, 0.0, 0.08 * sf), white)
-				_box(icon, Vector3(0.6, 0.16, 0.05), Vector3(0.0, 0.0, 0.08 * sf), white)
+				# a cruz fica colada no disco: contorno em placa colada vira risco solto, entao sem
+				Estilo.no_outline(_box(icon, Vector3(0.16, 0.6, 0.05), Vector3(0.0, 0.0, 0.08 * sf), white))
+				Estilo.no_outline(_box(icon, Vector3(0.6, 0.16, 0.05), Vector3(0.0, 0.0, 0.08 * sf), white))
 		SLIDE:
 			# casca de banana: o simbolo universal de escorregar
 			var yellow := Color(1.0, 0.88, 0.2)
@@ -327,7 +331,7 @@ func _pickup_model(node: Node3D, type: int) -> void:
 			for k in 4:
 				var a := float(k) * TAU / 4.0 + 0.4
 				var petal := _box(icon, Vector3(0.24, 0.07, 0.62), Vector3(sin(a) * 0.3, -0.12, cos(a) * 0.3), yellow, Vector3(0.75, a, 0.0))
-				_box(petal, Vector3(0.16, 0.02, 0.5), Vector3(0.0, 0.045, 0.0), Color(1.0, 0.97, 0.75))
+				Estilo.no_outline(_box(petal, Vector3(0.16, 0.02, 0.5), Vector3(0.0, 0.045, 0.0), Color(1.0, 0.97, 0.75)))
 		BOOST:
 			# raio: tres pedacos em ziguezague
 			var bolt := Color(1.0, 0.8, 0.1)
@@ -342,6 +346,8 @@ func _pickup_model(node: Node3D, type: int) -> void:
 				var t := TorusMesh.new()
 				t.inner_radius = 0.2
 				t.outer_radius = 0.36
+				t.rings = 24
+				t.ring_segments = 10
 				_mesh(icon, t, Vector3(0.0, -0.42 + float(k) * 0.2, 0.0), col, Vector3(0.12 if k % 2 == 0 else -0.12, 0.0, 0.0))
 			_cyl(icon, 0.4, 0.4, 0.08, Vector3(0.0, 0.34, 0.0), dark)
 			_cyl(icon, 0.0, 0.26, 0.34, Vector3(0.0, 0.62, 0.0), white)
@@ -351,6 +357,8 @@ func _pickup_model(node: Node3D, type: int) -> void:
 			var handle := TorusMesh.new()
 			handle.inner_radius = 0.16
 			handle.outer_radius = 0.26
+			handle.rings = 20
+			handle.ring_segments = 10
 			_mesh(icon, handle, Vector3(0.0, 0.36, 0.0), dark, Vector3(PI / 2.0, 0.0, 0.0))
 			for side in [-1.0, 1.0]:
 				var sf2: float = side
@@ -373,6 +381,7 @@ func _cyl(parent: Node3D, r_top: float, r_bottom: float, h: float, pos: Vector3,
 	c.bottom_radius = r_bottom
 	c.height = h
 	c.radial_segments = 20
+	c.rings = 1
 	return _mesh(parent, c, pos, col, rot)
 
 
@@ -386,6 +395,8 @@ func _ball(parent: Node3D, r: float, pos: Vector3, col: Color) -> MeshInstance3D
 	var s := SphereMesh.new()
 	s.radius = r
 	s.height = r * 2.0
+	s.radial_segments = 16
+	s.rings = 8
 	return _mesh(parent, s, pos, col)
 
 

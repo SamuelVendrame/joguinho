@@ -9,6 +9,8 @@ extends Node
 # Este script tambem e o no "Cosmetics" (filho do Main), dono dos RPCs do visual.
 
 const Shapes = preload("res://shapes.gd")
+const Estilo = preload("res://estilo.gd")
+const OUTLINE_MIN_SIZE := 0.07   # acessorio com o maior lado menor que isso (m) fica sem contorno
 
 const SAVE_PATH := "user://visual.json"
 const CATS := ["shirt", "pants", "skin", "chair", "hat", "face", "back", "torso"]
@@ -283,6 +285,10 @@ static func _mount(nodes: Array, p, socket: String, limb: Node3D, offset: Vector
 		limb.add_child(holder)
 		holder.position = offset
 	build_item(holder, cat, id, hh, th, p.index)
+	# contorno de desenho nas pecas do acessorio (as miudinhas ficam sem).
+	# Roupa do tronco e estampa colada na camisa: contorno em placa colada vira risco
+	# solto, entao ali so entra o acabamento sem sombra (largura 0 = sem contorno).
+	Estilo.outline_tree(holder, 0.0 if cat == "torso" else Estilo.W_ITEM, OUTLINE_MIN_SIZE, true)
 	nodes.append(holder)
 
 
@@ -292,6 +298,7 @@ static func _cone(parent: Node3D, radius: float, height: float, pos: Vector3, co
 	mesh.bottom_radius = radius
 	mesh.height = height
 	mesh.radial_segments = 16
+	mesh.rings = 1
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.material_override = Shapes.mat(col)
@@ -306,6 +313,8 @@ static func _dome(parent: Node3D, radius: float, pos: Vector3, col: Color) -> Me
 	mesh.radius = radius
 	mesh.height = radius
 	mesh.is_hemisphere = true
+	mesh.radial_segments = 20
+	mesh.rings = 8
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.material_override = Shapes.mat(col)
@@ -549,3 +558,4 @@ func _process(_delta: float) -> void:
 			piece.add_child(holder)
 			holder.position = pair[1]
 			build_item(holder, cat, id, hh, th, p.index)
+			Estilo.outline_tree(holder, Estilo.W_ITEM, OUTLINE_MIN_SIZE, true)

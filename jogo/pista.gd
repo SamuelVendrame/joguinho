@@ -4,6 +4,7 @@ extends Node3D
 # Tudo que se mexe e RigidBody criado por main._dynamic (lista dyn, sincronizada online).
 
 const Shapes = preload("res://shapes.gd")
+const Estilo = preload("res://estilo.gd")
 
 # ---- Numeros para brincar ----
 const MAX_DYN := 120            # teto de objetos soltos (rede e fisica)
@@ -245,8 +246,8 @@ func _build_cliff(lip: Vector3, drop: float, w: float) -> void:
 func _build_finish(body: StaticBody3D, length: float, w: float) -> void:
 	for side in [-1.0, 1.0]:
 		var sf: float = side
-		Shapes.cyl(body, 0.3, 6.0, Vector3(sf * (w / 2.0 - 0.3), 3.0, -10.0), Color(0.1, 0.1, 0.1))
-	Shapes.box(body, Vector3(w, 1.0, 0.3), Vector3(0.0, 6.0, -10.0), Color(0.1, 0.1, 0.1), false)
+		Estilo.prop(Shapes.cyl(body, 0.3, 6.0, Vector3(sf * (w / 2.0 - 0.3), 3.0, -10.0), Color(0.1, 0.1, 0.1)), Estilo.W_BIG)
+	Estilo.outline(Shapes.box(body, Vector3(w, 1.0, 0.3), Vector3(0.0, 6.0, -10.0), Color(0.1, 0.1, 0.1), false), Estilo.W_BIG)
 	# Quadriculado no chao
 	for ix in int(w):
 		for iz in 2:
@@ -271,7 +272,7 @@ func _giant_ball(body: StaticBody3D, x: float, d: float, col: Color, radius: flo
 	var rb := _loose(body, Vector3(x, radius + 0.1, -d), mass, true)
 	if rb == null:
 		return
-	Shapes.ball(rb, radius, Vector3.ZERO, col)
+	Estilo.prop(Shapes.ball(rb, radius, Vector3.ZERO, col), Estilo.W_BIG)
 	ball_ids.append(m.dyn.size() - 1)
 	ball_timer.append(0.0)
 
@@ -280,7 +281,7 @@ func _cone(body: StaticBody3D, x: float, d: float) -> void:
 	var rb := _loose(body, Vector3(x, 0.37, -d), 0.5)
 	if rb == null:
 		return
-	Shapes.cyl(rb, 0.22, 0.7, Vector3.ZERO, Color(1.0, 0.45, 0.05))
+	Estilo.prop(Shapes.cyl(rb, 0.22, 0.7, Vector3.ZERO, Color(1.0, 0.45, 0.05)), Estilo.W_PROP)
 	Shapes.cyl(rb, 0.225, 0.14, Vector3(0.0, 0.1, 0.0), COL_WHITE, false)
 
 
@@ -288,9 +289,9 @@ func _pin(body: StaticBody3D, x: float, d: float) -> void:
 	var rb := _loose(body, Vector3(x, 0.47, -d), 0.7)
 	if rb == null:
 		return
-	Shapes.cyl(rb, 0.16, 0.9, Vector3.ZERO, COL_WHITE)
+	Estilo.prop(Shapes.cyl(rb, 0.16, 0.9, Vector3.ZERO, COL_WHITE), Estilo.W_PROP)
 	Shapes.cyl(rb, 0.165, 0.1, Vector3(0.0, 0.22, 0.0), COL_WARN, false)
-	Shapes.ball(rb, 0.15, Vector3(0.0, 0.5, 0.0), COL_WHITE, false)
+	Estilo.prop(Shapes.ball(rb, 0.15, Vector3(0.0, 0.5, 0.0), COL_WHITE, false), Estilo.W_PROP)
 
 
 func _box_stack(body: StaticBody3D, x: float, d: float) -> void:
@@ -299,7 +300,7 @@ func _box_stack(body: StaticBody3D, x: float, d: float) -> void:
 			var bx := x + (float(col) - float(2 - row) / 2.0) * 0.85
 			var rb := _loose(body, Vector3(bx, 0.42 + float(row) * 0.82, -d), 1.2)
 			if rb != null:
-				Shapes.box(rb, Vector3(0.8, 0.8, 0.8), Vector3.ZERO, Color(0.72, 0.55, 0.35))
+				Estilo.outline(Shapes.box(rb, Vector3(0.8, 0.8, 0.8), Vector3.ZERO, Color(0.72, 0.55, 0.35)), Estilo.W_PROP)
 
 
 # ---------------------------------------------------------------- temas
@@ -311,12 +312,12 @@ func _theme_mix(body: StaticBody3D, length: float, w: float) -> void:
 		var x := rng.randf_range(-w / 2.0 + 2.0, w / 2.0 - 2.0)
 		var kind := rng.randi() % 5
 		if kind == 0:
-			Shapes.box(body, Vector3(1.2, 2.6, 1.2), Vector3(x, 1.3, -d), Color(0.95, 0.8, 0.1))
+			Estilo.outline(Shapes.box(body, Vector3(1.2, 2.6, 1.2), Vector3(x, 1.3, -d), Color(0.95, 0.8, 0.1)), Estilo.W_BIG)
 		elif kind == 1:
 			_box_stack(body, x, d)
 		elif kind == 2:
 			# Rampinha
-			Shapes.box(body, Vector3(3.5, 0.3, 3.5), Vector3(x, 0.45, -d), Color(0.2, 0.7, 0.9), true, Vector3(0.3, 0.0, 0.0))
+			Estilo.outline(Shapes.box(body, Vector3(3.5, 0.3, 3.5), Vector3(x, 0.45, -d), Color(0.2, 0.7, 0.9), true, Vector3(0.3, 0.0, 0.0)), Estilo.W_BIG)
 		elif kind == 3:
 			_giant_ball(body, x, d, Color(0.9, 0.25, 0.4))
 		else:
@@ -358,7 +359,7 @@ func _slanted_barrier(body: StaticBody3D, from_x: float, to_x: float, d: float, 
 	var along := (b - a).normalized()
 	var yaw := atan2(-along.z, along.x)
 	var blen := a.distance_to(b) + 0.4
-	Shapes.box(body, Vector3(blen, height, 0.8), mid + Vector3(0.0, height / 2.0, 0.0), COL_WARN, true, Vector3(0.0, yaw, 0.0))
+	Estilo.outline(Shapes.box(body, Vector3(blen, height, 0.8), mid + Vector3(0.0, height / 2.0, 0.0), COL_WARN, true, Vector3(0.0, yaw, 0.0)), Estilo.W_BIG)
 	# listras brancas so de enfeite, na face de cima (a que a camera ve)
 	var n := 4
 	for s in n:
@@ -385,7 +386,7 @@ func _theme_bumps(body: StaticBody3D, length: float, w: float) -> void:
 	var side := 1.0 if rng.randf() < 0.5 else -1.0
 	while d < length - 4.0:
 		var cx := side * (w / 2.0 - bw / 2.0)
-		Shapes.box(body, Vector3(bw, 0.3, 2.4), Vector3(cx, 0.05, -d), Color(0.95, 0.8, 0.1), true, Vector3(0.18, 0.0, 0.0))
+		Estilo.outline(Shapes.box(body, Vector3(bw, 0.3, 2.4), Vector3(cx, 0.05, -d), Color(0.95, 0.8, 0.1), true, Vector3(0.18, 0.0, 0.0)), Estilo.W_BIG)
 		side = -side
 		d += 8.0
 
@@ -399,8 +400,8 @@ func _theme_big_wall(body: StaticBody3D, length: float, w: float) -> void:
 	ends.append(_slanted_barrier(body, w / 2.0 + 0.2, gap_x + WALL_GAP / 2.0, d, 2.4))
 	# moldura verde na abertura, pra dar pra ver de longe por onde passa
 	for e in ends:
-		Shapes.box(body, Vector3(0.3, 3.4, 0.9), e + Vector3(0.0, 1.7, 0.0), Color(0.2, 0.85, 0.3), false)
-	Shapes.box(body, Vector3(WALL_GAP + 0.6, 0.3, 0.9), Vector3(gap_x, 3.4, (ends[0].z + ends[1].z) / 2.0), Color(0.2, 0.85, 0.3), false)
+		Estilo.outline(Shapes.box(body, Vector3(0.3, 3.4, 0.9), e + Vector3(0.0, 1.7, 0.0), Color(0.2, 0.85, 0.3), false), Estilo.W_BIG)
+	Estilo.outline(Shapes.box(body, Vector3(WALL_GAP + 0.6, 0.3, 0.9), Vector3(gap_x, 3.4, (ends[0].z + ends[1].z) / 2.0), Color(0.2, 0.85, 0.3), false), Estilo.W_BIG)
 
 
 # Tunel: portais com pilares dentro da pista (a trave de cima e so visual).
@@ -411,8 +412,8 @@ func _theme_tunnel(body: StaticBody3D, length: float, w: float) -> void:
 		var px := 5.5 if wide else 2.8
 		for s in [-1.0, 1.0]:
 			var sf: float = s
-			Shapes.box(body, Vector3(0.9, 3.6, 0.9), Vector3(sf * px, 1.8, -d), Color(0.35, 0.3, 0.6))
-		Shapes.box(body, Vector3(w + 1.2, 0.5, 0.9), Vector3(0.0, 3.85, -d), Color(0.5, 0.45, 0.8), false)
+			Estilo.outline(Shapes.box(body, Vector3(0.9, 3.6, 0.9), Vector3(sf * px, 1.8, -d), Color(0.35, 0.3, 0.6)), Estilo.W_BIG)
+		Estilo.outline(Shapes.box(body, Vector3(w + 1.2, 0.5, 0.9), Vector3(0.0, 3.85, -d), Color(0.5, 0.45, 0.8), false), Estilo.W_BIG)
 		wide = not wide
 		d += 8.0
 
@@ -430,7 +431,7 @@ func _theme_ball_rain(body: StaticBody3D, length: float, w: float) -> void:
 		_giant_ball(body, lx, 3.0 + float(j) * 3.0, Color(0.9, 0.25, 0.4))
 	for j in 2:
 		var x := rng.randf_range(-w / 2.0 + 2.0, w / 2.0 - 2.0)
-		Shapes.box(body, Vector3(1.2, 2.6, 1.2), Vector3(x, 1.3, -length * (0.5 + 0.3 * float(j))), Color(0.95, 0.8, 0.1))
+		Estilo.outline(Shapes.box(body, Vector3(1.2, 2.6, 1.2), Vector3(x, 1.3, -length * (0.5 + 0.3 * float(j))), Color(0.95, 0.8, 0.1)), Estilo.W_BIG)
 
 
 # ---------------------------------------------------------------- decoracao (sem colisao)
@@ -440,14 +441,14 @@ func _arch(body: StaticBody3D, w: float, index: int) -> void:
 	var col := Color.from_hsv(fmod(float(index) * 0.13, 1.0), 0.7, 0.95)
 	for s in [-1.0, 1.0]:
 		var sf: float = s
-		Shapes.box(body, Vector3(0.4, 6.0, 0.4), Vector3(sf * (w / 2.0 + 1.0), 3.0, 0.0), col, false)
-	Shapes.box(body, Vector3(w + 2.4, 0.4, 0.4), Vector3(0.0, 6.0, 0.0), col, false)
+		Estilo.outline(Shapes.box(body, Vector3(0.4, 6.0, 0.4), Vector3(sf * (w / 2.0 + 1.0), 3.0, 0.0), col, false), Estilo.W_BIG)
+	Estilo.outline(Shapes.box(body, Vector3(w + 2.4, 0.4, 0.4), Vector3(0.0, 6.0, 0.0), col, false), Estilo.W_BIG)
 
 
 func _distance_sign(body: StaticBody3D, d: float, w: float, meters: int) -> void:
 	var x := w / 2.0 + 1.6
 	Shapes.box(body, Vector3(0.15, 3.0, 0.15), Vector3(x, 1.5, -d), Color(0.3, 0.3, 0.3), false)
-	Shapes.box(body, Vector3(2.2, 1.0, 0.1), Vector3(x, 3.3, -d), Color(0.1, 0.3, 0.75), false)
+	Estilo.outline(Shapes.box(body, Vector3(2.2, 1.0, 0.1), Vector3(x, 3.3, -d), Color(0.1, 0.3, 0.75), false), Estilo.W_BIG)
 	var lbl := Label3D.new()
 	lbl.text = "%d m" % meters
 	lbl.font_size = 96

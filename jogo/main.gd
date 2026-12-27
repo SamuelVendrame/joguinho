@@ -8,6 +8,7 @@ var world_fx                 # camera (FOV/tremida) e pickups boiando, ver anim.
 var winner_index := -1       # quem venceu a ultima corrida (pras animacoes do fim)
 const PlayerScript = preload("res://player.gd")
 const Shapes = preload("res://shapes.gd")
+const Estilo = preload("res://estilo.gd")
 const PerksScript = preload("res://perks.gd")
 const CosmeticsScript = preload("res://cosmetics.gd")
 const PistaScript = preload("res://pista.gd")
@@ -241,8 +242,9 @@ func _dynamic(pos: Vector3, basis_: Basis, mass: float) -> RigidBody3D:
 
 
 func _gun_model(parent: Node3D, s: float) -> void:
-	Shapes.box(parent, Vector3(0.07, 0.07, 0.8) * s, Vector3(0.0, 0.0, -0.2) * s, Color(0.12, 0.12, 0.12), false)
-	Shapes.box(parent, Vector3(0.08, 0.14, 0.35) * s, Vector3(0.0, -0.03, 0.3) * s, Color(0.45, 0.27, 0.12), false)
+	var ow := 0.018 * s  # contorno proporcional ao tamanho (a da pista e maior que a da mao)
+	Estilo.outline(Shapes.box(parent, Vector3(0.07, 0.07, 0.8) * s, Vector3(0.0, 0.0, -0.2) * s, Color(0.12, 0.12, 0.12), false), ow)
+	Estilo.outline(Shapes.box(parent, Vector3(0.08, 0.14, 0.35) * s, Vector3(0.0, -0.03, 0.3) * s, Color(0.45, 0.27, 0.12), false), ow)
 
 
 func _build_pickups() -> void:

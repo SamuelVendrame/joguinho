@@ -6,6 +6,8 @@ extends Node3D
 
 const Shapes = preload("res://shapes.gd")
 const Perks = preload("res://perks.gd")
+const Estilo = preload("res://estilo.gd")
+const BORDER := 0.09   # largura da moldura preta em volta das faixas (m); 0 = sem moldura
 
 # ---- Numeros para brincar ----
 const BOOST_ADD := 10.0        # m/s ganhos numa faixa de boost
@@ -83,7 +85,22 @@ func _add(kind: int, pos: Vector3, dir: Vector3, w: float, l: float) -> void:
 		for k in 4:
 			var x := (float(k) - 1.5) * w * 0.22
 			Shapes.box(node, Vector3(0.12, 0.022, l * 0.8), Vector3(x, 0.006, 0.0), Color(1.0, 1.0, 1.0), false)
+	_border(node, w, l)
 	pads.append({"inv": node.global_transform.affine_inverse(), "w": w, "l": l, "kind": kind, "dir": dir})
+
+
+# Moldura preta em volta da faixa. Faixa deitada no chao nao pega o contorno normal
+# (ele so aparece na silhueta), entao a "linha de desenho" aqui sao 4 tirinhas pretas.
+func _border(node: Node3D, w: float, l: float) -> void:
+	if BORDER <= 0.0:
+		return
+	for side in [-1.0, 1.0]:
+		var sf: float = side
+		var a := Shapes.box(node, Vector3(BORDER, 0.02, l + BORDER * 2.0), Vector3(sf * (w + BORDER) / 2.0, 0.0, 0.0), Estilo.INK, false)
+		var b := Shapes.box(node, Vector3(w, 0.02, BORDER), Vector3(0.0, 0.0, sf * (l + BORDER) / 2.0), Estilo.INK, false)
+		# rente ao chao: nao precisa fazer sombra (economiza desenho)
+		a.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _glow(mesh: MeshInstance3D, energy: float) -> void:
