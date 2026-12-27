@@ -123,6 +123,10 @@ var gun_aim := false        # mirando com escopeta na mao (da zoom)
 var gun_hint: Label
 var boom: AudioStreamPlayer
 
+const MenuScript = preload("res://menu.gd")
+var menu                    # no "Menu" (menu.gd): tela inicial, lobbies, pausa, fim
+var ui_open := false        # tem painel de menu na tela (nao capturar o mouse)
+
 var cam: Camera3D
 var info: Label
 var big: Label
@@ -138,6 +142,10 @@ func _ready() -> void:
 	_build_world()
 	_build_track()
 	_build_hud()
+	menu = MenuScript.new()
+	menu.name = "Menu"
+	add_child(menu)
+	menu.setup(self)
 	cam = Camera3D.new()
 	cam.fov = 65.0
 	cam.far = 800.0
@@ -360,21 +368,20 @@ func _add_bar(col: Color, text: String) -> void:
 
 
 func _refresh_info() -> void:
+	menu.sync(get_process_delta_time())
+	# o numero da contagem sempre aparece; o resto some quando tem painel de menu na tela
+	big.visible = state == COUNTDOWN or not menu.panel_visible()
 	var zoom_tip := "Zoom: scroll do mouse ou - e +"
 	if state == LOBBY:
-		if net_mode == "host":
-			info.text = "HOSPEDANDO na porta %d (UDP)\nSeu IP pros amigos: %s\nJogadores: %d   |   ENTER comeca" % [PORT, _my_ips(), players.size()]
-		elif net_mode == "client":
-			info.text = "%s\nJogadores: %d   |   esperando o host comecar\n%s" % [status, players.size(), version_warning]
-		else:
-			info.text = "CADEIRA GRAND PRIX  (versao %d)\nLocal: W, seta pra cima ou A no controle pra entrar, depois ENTER (%d jogadores)\nOnline: H = hospedar   |   J = entrar no servidor de um amigo\n%s" % [game_version, players.size(), status]
-		big.text = "Aperte o extintor pra entrar" if players.is_empty() and net_mode == "local" and not ip_box.visible else ""
+		# os textos de lobby agora ficam nos paineis do menu (menu.gd)
+		info.text = ""
+		big.text = ""
 	elif state == COUNTDOWN:
 		info.text = zoom_tip
 		big.text = str(maxi(int(ceil(countdown)), 1))
 	elif state == RACE:
 		var extra := "" if net_mode == "client" else "  |  R reinicia"
-		info.text = "Vire o bico: A/D ou setas  |  Extintor: W, Espaco ou seta pra cima%s\n%s  |  Pernada: clique do scroll (ou S)  |  Botao direito: primeira pessoa" % [extra, zoom_tip]
+		info.text = "Vire o bico: A/D ou setas  |  Extintor: W, Espaco ou seta pra cima%s\n%s  |  Pernada: clique do scroll (ou S)  |  Botao direito: primeira pessoa  |  Esc: pausa" % [extra, zoom_tip]
 
 
 func _my_ips() -> String:
@@ -434,6 +441,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_zoom_by(1.09)
 		return
 	if k.echo:
+		return
+	# Esc, H, J e Enter no lobby sao do menu (menu.gd); os casos antigos abaixo ficam so de reserva
+	if menu.handle_key(k.physical_keycode):
 		return
 
 	match k.physical_keycode:
@@ -530,7 +540,7 @@ func _process_kicks() -> void:
 func _update_aim() -> void:
 	var mp = _mouse_player()
 	# botao direito = primeira pessoa, com ou sem escopeta
-	var want: bool = mp != null and state == RACE and mp.seated and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	var want: bool = mp != null and state == RACE and mp.seated and not ui_open and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	if want and not aiming:
 		look_yaw = mp.chair.global_rotation.y
 		look_pitch = -0.05
@@ -858,7 +868,8 @@ func _open_inventory() -> void:
 
 
 func _lobby() -> void:
-	if net_mode != "local" or ip_box.visible or inv_ui != null:
+	# so entra jogador local na tela JOGO LOCAL do menu (e nao com o inventario aberto)
+	if net_mode != "local" or menu.screen != "local" or inv_ui != null:
 		return
 	var devs: Array[String] = ["kb1", "kb2"]
 	for j in Input.get_connected_joypads():
@@ -975,6 +986,10 @@ func _track_point(z: float) -> Vector3:
 
 
 func _update_camera(delta: float) -> void:
+	if menu.wants_camera():
+		# menu inicial: a camera passeia pela largada
+		menu.drive_camera(cam, delta)
+		return
 	if aiming:
 		# Primeira pessoa: camera na cabeca do boneco, virada pelo mouse
 		var mp = _mouse_player()
@@ -1008,6 +1023,32 @@ func _update_camera(delta: float) -> void:
 
 
 # ---------------------------------------------------------------- online
+
+# Larga a partida atual (local ou online) e deixa tudo pronto pra tela inicial.
+func _back_to_menu() -> void:
+	if net_mode != "local":
+		_leave_net("")
+	else:
+		_clear_players()
+		perks.reset()
+		pads.reset()
+		state = LOBBY
+		big.remove_theme_color_override("font_color")
+		for i in dyn.size():
+			dyn[i].freeze = true
+			dyn[i].global_transform = dyn_home[i]
+			dyn_target[i] = dyn_home[i]
+			dyn[i].linear_velocity = Vector3.ZERO
+			dyn[i].angular_velocity = Vector3.ZERO
+	winner_index = -1
+	big.text = ""
+	status = ""
+	pending_shots.clear()
+	pending_kicks.clear()
+	for pk in pickups:
+		pk["active"] = true
+		pk["timer"] = 0.0
+
 
 func _host() -> void:
 	var peer := ENetMultiplayerPeer.new()
