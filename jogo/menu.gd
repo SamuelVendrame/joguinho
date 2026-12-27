@@ -25,6 +25,7 @@ var screen := ""
 var controls_back := "main"
 var connected_once := false
 var custom_ui: Node = null
+var fs_buttons: Array[Button] = []   # botoes de tela cheia (menu inicial e pausa)
 var cam_t := 0.0
 
 # pecas que mudam de texto
@@ -69,6 +70,12 @@ func setup(main) -> void:
 	_build_end()
 	screens["none"] = null
 	show_screen("main")
+	# tela cheia: aplica o que ficou salvo da ultima vez
+	var want_fs := bool(_load_config().get("fullscreen", false))
+	if DisplayServer.get_name() != "headless" and want_fs:
+		set_fullscreen(true, false)
+	else:
+		_refresh_fs_buttons(false)
 
 
 # ---------------------------------------------------------------- aparencia
@@ -214,9 +221,17 @@ func _build_main() -> void:
 	_button(box, "HOSPEDAR", on_host, true)
 	_button(box, "ENTRAR", on_join, true)
 	custom_btn = _button(box, "PERSONALIZAR", on_customize, true)
-	_button(box, "CONTROLES", on_controls, true)
+	# CONTROLES e TELA CHEIA dividem a mesma linha, pra caber tudo em 720p
+	var opts := HBoxContainer.new()
+	opts.add_theme_constant_override("separation", 8)
+	box.add_child(opts)
+	var ctl := _button(opts, "CONTROLES", on_controls, true)
+	ctl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var fs := _button(opts, "", on_fullscreen, true)
+	fs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fs_buttons.append(fs)
 	_button(box, "SAIR", on_quit, true)
-	_label(box, "Atalhos: H hospeda, J entra", 15, Color(0.6, 0.62, 0.7))
+	_label(box, "Atalhos: H hospeda, J entra, F11 tela cheia", 15, Color(0.6, 0.62, 0.7))
 
 
 func _build_local() -> void:
@@ -291,6 +306,7 @@ func _build_pause() -> void:
 	_button(box, "CONTINUAR  (Esc)", on_resume)
 	pause_restart = _button(box, "REINICIAR", on_restart)
 	_button(box, "CONTROLES", on_controls)
+	fs_buttons.append(_button(box, "", on_fullscreen))
 	_button(box, "VOLTAR PRO MENU", on_to_menu)
 	_button(box, "SAIR DO JOGO", on_quit)
 
@@ -508,6 +524,29 @@ func _save_config_value(key: String, value) -> void:
 		f.close()
 
 
+# ---------------------------------------------------------------- tela cheia
+
+func is_fullscreen() -> bool:
+	var mode := DisplayServer.window_get_mode()
+	return mode == DisplayServer.WINDOW_MODE_FULLSCREEN or mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN
+
+
+func set_fullscreen(on: bool, save: bool = true) -> void:
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if on else DisplayServer.WINDOW_MODE_WINDOWED)
+	if save:
+		_save_config_value("fullscreen", on)
+	_refresh_fs_buttons(on)
+
+
+func _refresh_fs_buttons(on: bool) -> void:
+	for b in fs_buttons:
+		b.text = "TELA CHEIA: SIM" if on else "TELA CHEIA: NAO"
+
+
+func on_fullscreen() -> void:
+	set_fullscreen(not is_fullscreen())
+
+
 # ---------------------------------------------------------------- nome do jogador
 
 # A cada tecla: guarda e espalha o nome limpo (o texto do campo so e arrumado ao sair dele,
@@ -697,6 +736,9 @@ func on_escape() -> void:
 
 # Teclas de menu. Devolve true se a tecla foi usada (o main nao processa mais nada).
 func handle_key(code: int) -> bool:
+	if code == KEY_F11:
+		on_fullscreen()
+		return true
 	if code == KEY_ESCAPE:
 		on_escape()
 		return true
