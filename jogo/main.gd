@@ -697,7 +697,10 @@ func _process(delta: float) -> void:
 	if net_mode == "client" and have_snapshot:
 		var k := 1.0 - exp(-18.0 * delta)
 		for i in dyn.size():
-			dyn[i].global_transform = dyn[i].global_transform.interpolate_with(dyn_target[i], k)
+			if dyn[i].global_position.distance_to(dyn_target[i].origin) > 12.0:
+				dyn[i].global_transform = dyn_target[i]
+			else:
+				dyn[i].global_transform = dyn[i].global_transform.interpolate_with(dyn_target[i], k)
 
 	_update_camera(delta)
 
@@ -1009,7 +1012,13 @@ func _restart() -> void:
 		pk["timer"] = 0.0
 	pending_shots.clear()
 	safe_z.clear()
-	trick_seen.clear()
+	for p in players:
+		trick_seen[p] = p.trick_seq
+	winner_index = -1
+	trick_lbl.text = ""
+	trick_time = 0.0
+	aiming = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	pending_kicks.clear()
 	perks.reset()
 	pads.reset()
@@ -1262,6 +1271,8 @@ func net_set_state(s: int, text: String, col: Color) -> void:
 		return
 	state = s
 	if s == COUNTDOWN:
+		winner_index = -1
+		trick_lbl.text = ""
 		countdown = 3.0
 		big.text = ""
 		big.remove_theme_color_override("font_color")

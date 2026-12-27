@@ -390,6 +390,13 @@ func reset_to(pos: Vector3) -> void:
 	firing = false
 	foam.emitting = false
 	nozzle.rotation.y = 0.0
+	air_time = 0.0
+	spin_acc = 0.0
+	flip_acc = 0.0
+	trick_free = false
+	trick_text = ""
+	eject_time = 0.0
+	tipped_time = 0.0
 	active = false
 	chair.freeze = true
 
@@ -805,7 +812,11 @@ func _process(delta: float) -> void:
 	if not puppet or not have_state:
 		return
 	var k := 1.0 - exp(-18.0 * delta)
-	chair.global_transform = chair.global_transform.interpolate_with(target_xf, k)
+	# teleporte (reinicio, respawn): pula direto em vez de atravessar o mapa deslizando
+	if chair.global_position.distance_to(target_xf.origin) > 12.0:
+		chair.global_transform = target_xf
+	else:
+		chair.global_transform = chair.global_transform.interpolate_with(target_xf, k)
 	nozzle.rotation.y = aim
 	foam.emitting = firing and seated
 	for i in rag_visual.size():
