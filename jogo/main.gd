@@ -9,6 +9,7 @@ var winner_index := -1       # quem venceu a ultima corrida (pras animacoes do f
 const PlayerScript = preload("res://player.gd")
 const Shapes = preload("res://shapes.gd")
 const PerksScript = preload("res://perks.gd")
+const CosmeticsScript = preload("res://cosmetics.gd")
 const PistaScript = preload("res://pista.gd")
 const PadsScript = preload("res://pads.gd")
 const CrossScript = preload("res://crosshair.gd")
@@ -128,6 +129,8 @@ var big: Label
 var bars_box: HBoxContainer
 var bars: Array[ProgressBar] = []
 var ip_box: LineEdit
+var cosmetics   # no "Cosmetics" (cosmetics.gd): visual dos bonecos
+var inv_ui: Control   # tela de inventario aberta (ou null)
 var perks   # no "Perks" (perks.gd): power-ups da pista
 
 
@@ -149,6 +152,10 @@ func _ready() -> void:
 	perks = PerksScript.new()
 	perks.name = "Perks"
 	add_child(perks)
+	cosmetics = CosmeticsScript.new()
+	cosmetics.name = "Cosmetics"
+	add_child(cosmetics)
+	cosmetics.setup(self)
 	pads = PadsScript.new()
 	pads.name = "Pads"
 	add_child(pads)
@@ -457,6 +464,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			var p1 = _mouse_player()
 			if p1 != null and state == RACE:
 				_request_shot(p1, _chair_forward(p1))
+		KEY_C:
+			# atalho provisorio: abre o inventario no lobby (o menu novo vai ter botao pra isso)
+			if state == LOBBY and inv_ui == null and not ip_box.visible:
+				_open_inventory()
 		KEY_H:
 			if state == LOBBY and net_mode == "local" and players.is_empty():
 				_host()
@@ -834,8 +845,20 @@ func _send_dyn() -> void:
 	rpc("net_dyn", out)
 
 
+func _open_inventory() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 20
+	add_child(layer)
+	inv_ui = load("res://inventory_ui.gd").new()
+	layer.add_child(inv_ui)
+	inv_ui.closed.connect(func():
+		inv_ui = null
+		layer.queue_free()
+		cosmetics.refresh_mine())
+
+
 func _lobby() -> void:
-	if net_mode != "local" or ip_box.visible:
+	if net_mode != "local" or ip_box.visible or inv_ui != null:
 		return
 	var devs: Array[String] = ["kb1", "kb2"]
 	for j in Input.get_connected_joypads():
@@ -868,6 +891,7 @@ func _spawn_player(dev: String, peer: int):
 		label += " (voce)"
 		my_index = idx
 	_add_bar(p.color, label)
+	cosmetics.on_spawn(p)
 	return p
 
 
@@ -880,6 +904,7 @@ func _clear_players() -> void:
 	for c in bars_box.get_children():
 		c.queue_free()
 	my_index = -1
+	cosmetics.reset()
 
 
 func _start_countdown() -> void:

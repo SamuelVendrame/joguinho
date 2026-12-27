@@ -4,7 +4,9 @@ extends Node3D
 const Anim = preload("res://anim.gd")
 
 const Shapes = preload("res://shapes.gd")
+const Modelo = preload("res://modelo.gd")
 const Perks = preload("res://perks.gd")
+const Cosmetics = preload("res://cosmetics.gd")
 
 # ---- Numeros para brincar ----
 const THRUST := 300.0          # forca do extintor
@@ -80,8 +82,13 @@ var perk := 0
 var perk_time := 0.0
 
 # ---- Animacao (anim.gd) ----
+var sockets := {}             # pontos vazios pra acessorios: head_top, face, back, torso_front
+var face := {}                # pecas do rosto (modelo.gd mexe nelas em set_face)
 var limbs := {}              # pedacos do boneco sentado: torso, head, arm_l/r, thigh_l/r, shin_l/r
 var anim: Node
+
+# ---- Visual (cosmetics.gd) ----
+var look := {}               # categoria -> id do item; vazio = padrao
 
 # ---- Online ----
 var peer_id := 0
@@ -162,11 +169,8 @@ func build(spawn: Vector3) -> void:
 	hb.position = Vector3(0.0, 0.9, 0.0)
 	hitbox.add_child(hb)
 
-	var dark := Color(0.15, 0.15, 0.18)
-	Shapes.cyl(chair, 0.45, 0.12, Vector3(0.0, 0.06, 0.0), dark)                 # base com rodinhas
-	Shapes.cyl(chair, 0.05, 0.4, Vector3(0.0, 0.3, 0.0), Color(0.6, 0.6, 0.65), false)  # pistao
-	Shapes.box(chair, Vector3(0.9, 0.14, 0.9), Vector3(0.0, 0.55, 0.0), color)   # assento
-	Shapes.box(chair, Vector3(0.9, 0.9, 0.12), Vector3(0.0, 1.05, 0.42), color)  # encosto
+	# Cadeira: colisoes de sempre + visual novo (modelo.gd)
+	Modelo.build_chair(chair, color)
 
 	# Boneco sentado (so visual; a colisao e da cadeira)
 	dummy = Node3D.new()
@@ -174,36 +178,23 @@ func build(spawn: Vector3) -> void:
 	var skin := Color(0.95, 0.8, 0.65)
 	var shirt := color.lightened(0.35)
 	var pants := Color(0.2, 0.25, 0.45)
-	limbs["torso"] = Shapes.box(dummy, Vector3(0.42, 0.6, 0.24), Vector3(0.0, 0.95, 0.1), shirt, false)
-	limbs["head"] = Shapes.ball(dummy, 0.18, Vector3(0.0, 1.45, 0.1), skin, false)
-	for s in [-1.0, 1.0]:
-		var sf: float = s
-		var side_name := "l" if sf < 0.0 else "r"
-		limbs["thigh_" + side_name] = Shapes.box(dummy, Vector3(0.15, 0.15, 0.5), Vector3(0.12 * sf, 0.7, -0.2), pants, false)
-		var shin := Shapes.box(dummy, Vector3(0.14, 0.5, 0.14), Vector3(0.12 * sf, 0.42, -0.45), pants, false)
-		limbs["shin_" + side_name] = shin
-		if sf > 0.0:
-			kick_leg = shin
-			kick_leg_rest = shin.position
-		limbs["arm_" + side_name] = Shapes.box(dummy, Vector3(0.11, 0.45, 0.11), Vector3(0.28 * sf, 0.95, 0.05), shirt, false)
+	Modelo.build_dummy(self, dummy, skin, shirt, pants)
 
 	# Escopeta no colo (so aparece quando o jogador pega uma)
 	gun_node = Node3D.new()
 	gun_node.position = Vector3(0.0, 0.82, -0.25)
 	gun_node.visible = false
 	dummy.add_child(gun_node)
-	Shapes.box(gun_node, Vector3(0.07, 0.07, 0.8), Vector3(0.0, 0.0, -0.2), Color(0.12, 0.12, 0.12), false)
-	Shapes.box(gun_node, Vector3(0.08, 0.14, 0.35), Vector3(0.0, -0.03, 0.3), Color(0.45, 0.27, 0.12), false)
+	Modelo.build_gun(gun_node)
 
 	# Extintor: gira em volta do boneco
 	nozzle = Node3D.new()
 	nozzle.position = Vector3(0.0, 0.85, 0.3)
 	dummy.add_child(nozzle)
-	Shapes.cyl(nozzle, 0.1, 0.5, Vector3(0.0, 0.0, 0.5), Color(0.85, 0.1, 0.1), false, Vector3(PI / 2.0, 0.0, 0.0))
-	Shapes.cyl(nozzle, 0.04, 0.2, Vector3(0.0, 0.0, 0.85), Color(0.1, 0.1, 0.1), false, Vector3(PI / 2.0, 0.0, 0.0))
+	Modelo.build_extinguisher(nozzle)
 
 	foam = CPUParticles3D.new()
-	foam.position = Vector3(0.0, 0.0, 1.0)
+	foam.position = Vector3(0.0, 0.0, 1.1)
 	foam.emitting = false
 	foam.amount = 90
 	foam.lifetime = 0.6
@@ -245,6 +236,11 @@ func focus_position() -> Vector3:
 	if not seated and puppet and not rag_visual.is_empty():
 		return rag_visual[0].global_position
 	return chair.global_position
+
+
+# Expressao do rosto (chamado pelo anim.gd): 0 = tranquilo, 1 = panico total.
+func set_face(panic: float, t: float) -> void:
+	Modelo.set_face(face, panic, t)
 
 
 func give_gun(n: int) -> void:
@@ -530,9 +526,9 @@ func eject(kick: Vector3) -> void:
 
 	var xf := chair.global_transform
 	var vel := prev_vel + kick
-	var skin := Color(0.95, 0.8, 0.65)
-	var shirt := color.lightened(0.35)
-	var pants := Color(0.2, 0.25, 0.45)
+	var skin := _part_color(1)
+	var shirt := _part_color(0)
+	var pants := _part_color(3)
 
 	torso = _part(Vector3(0.42, 0.6, 0.24), xf * Vector3(0.0, 1.0, 0.1), 6.0, vel, shirt)
 	var head := _part(Vector3(0.3, 0.3, 0.3), xf * Vector3(0.0, 1.5, 0.1), 1.5, vel, skin)
@@ -561,7 +557,12 @@ func _part(size: Vector3, pos: Vector3, mass: float, vel: Vector3, col: Color) -
 		rb.angular_damp = 0.05
 	rb.global_position = pos
 	rb.global_transform.basis = chair.global_transform.basis
-	Shapes.box(rb, size, Vector3.ZERO, col)
+	var part_shape := BoxShape3D.new()
+	part_shape.size = size
+	var part_col := CollisionShape3D.new()
+	part_col.shape = part_shape
+	rb.add_child(part_col)
+	Modelo.rag_piece(rb, PART_SIZES.find(size), col)
 	rb.add_collision_exception_with(chair)
 	rb.linear_velocity = vel
 	var spin := 25.0 if shatter else 6.0
@@ -617,12 +618,9 @@ func respawn(pos: Vector3) -> void:
 
 # ---------------------------------------------------------------- online
 
+# Cor de cada pedaco do ragdoll, seguindo o visual escolhido (cosmetics.gd).
 func _part_color(i: int) -> Color:
-	if i == 1:
-		return Color(0.95, 0.8, 0.65)
-	if i == 3 or i == 5:
-		return Color(0.2, 0.25, 0.45)
-	return color.lightened(0.35)
+	return Cosmetics.part_color(self, i)
 
 
 # Host: escreve o estado deste jogador no pacote.
@@ -682,8 +680,7 @@ func read_state(d: PackedFloat32Array, o: int) -> int:
 		var fresh := rag_visual.is_empty()
 		if fresh:
 			for i in 6:
-				var size: Vector3 = PART_SIZES[i]
-				rag_visual.append(Shapes.box(self, size, Vector3.ZERO, _part_color(i), false))
+				rag_visual.append(Modelo.rag_piece(self, i, _part_color(i)))
 				rag_target.append(Transform3D.IDENTITY)
 		for i in 6:
 			rag_target[i] = Shapes.get_xf(d, o)

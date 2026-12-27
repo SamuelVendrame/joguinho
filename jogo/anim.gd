@@ -201,6 +201,10 @@ func _pose(delta: float) -> void:
 		var breath := BREATH * (1.0 - panic * 0.7)
 		torso.scale = Vector3(1.0, 1.0 + sin(t * 2.3 + phase) * breath, 1.0 + sin(t * 2.3 + phase) * breath * 0.6)
 
+	# ---- rosto: arregala o olho com o panico (modelo.gd) ----
+	if p.has_method("set_face"):
+		p.set_face(1.0 if won else panic, t + phase)
+
 	# ---- cabeca: balanca com a velocidade, cai quando perde ----
 	if limbs.has("head"):
 		var head: Node3D = limbs["head"]
