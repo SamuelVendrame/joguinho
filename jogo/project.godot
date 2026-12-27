@@ -1,0 +1,21 @@
+; Engine configuration file.
+; Cadeira Grand Prix - prototipo
+
+config_version=5
+
+[application]
+
+config/name="Cadeira Grand Prix"
+run/main_scene="res://launcher.tscn"
+config/features=PackedStringArray("4.3")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[physics]
+
+common/physics_ticks_per_second=60
