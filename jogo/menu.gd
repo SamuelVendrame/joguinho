@@ -325,8 +325,10 @@ func wants_camera() -> bool:
 func drive_camera(cam: Camera3D, delta: float) -> void:
 	cam_t += delta
 	var sway := sin(cam_t * CAM_SPEED) * CAM_SWAY
-	var pos: Vector3 = m.start_xf * Vector3(sway, 5.0 + 0.8 * sin(cam_t * CAM_SPEED * 1.7), 7.0)
-	var look: Vector3 = m.start_xf * Vector3(-sway * 0.4, 0.0, -34.0)
+	# camera ja dentro da pista (na frente da parede de tras), deslocada pra direita,
+	# porque o painel do menu cobre o lado esquerdo da tela
+	var pos: Vector3 = m.start_xf * Vector3(3.0 + sway * 0.5, 6.0 + 0.8 * sin(cam_t * CAM_SPEED * 1.7), -2.5)
+	var look: Vector3 = m.start_xf * Vector3(-4.0 - sway * 0.3, 0.0, -40.0)
 	cam.global_position = cam.global_position.lerp(pos, 1.0 - exp(-2.0 * delta))
 	cam.look_at(look, Vector3.UP)
 

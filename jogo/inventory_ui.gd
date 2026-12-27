@@ -24,9 +24,18 @@ var tabs: TabContainer
 var done := false
 
 
+func _fit_screen() -> void:
+	position = Vector2.ZERO
+	size = get_viewport_rect().size
+
+
 func _ready() -> void:
 	look = Cosmetics.load_saved()
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# Ocupa a tela inteira sempre, mesmo se o no pai nao tiver tamanho (o menu abre a tela
+	# como filha de um no sem area, e ai as ancoras sozinhas deixavam tudo espremido no canto).
+	top_level = true
+	_fit_screen()
+	get_viewport().size_changed.connect(_fit_screen)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 
 	var bg := ColorRect.new()

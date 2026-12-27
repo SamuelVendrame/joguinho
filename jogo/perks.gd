@@ -15,7 +15,7 @@ const TRACTOR := 5   # trator
 const FIREWORK := 6  # foguete: dashzao pra cima
 const TYPE_COUNT := 6
 const NAMES := ["", "SUPER RESISTENCIA", "DESLIZE", "BOOST", "SUPER PULO", "TRATOR", "FOGUETE"]
-const TIPS := ["", "nada te derruba  |  pernada vira DASH", "a cadeira desliza sem atrito", "extintor turbinado e tanque infinito", "gravidade fraca: voe por cima de tudo", "pesadao: sai empurrando tudo", "sobe feito rojao: gire e de mortal no ar pra ganhar boost"]
+const TIPS := ["", "nada te derruba  |  pernada vira DASH", "a cadeira desliza sem atrito", "extintor turbinado e tanque infinito", "gravidade fraca: voe por cima de tudo", "pesadao: sai empurrando tudo", "levantada pra cima: la no alto voce controla normal"]
 const COLORS := [Color(1, 1, 1), Color(0.25, 0.55, 1.0), Color(0.3, 0.95, 0.95), Color(1.0, 0.5, 0.1), Color(0.35, 0.9, 0.3), Color(0.7, 0.35, 0.95), Color(1.0, 0.25, 0.4)]
 
 # ---- Numeros para brincar ----
@@ -39,10 +39,8 @@ const JUMP_FWD := 80.0           # impulso pra frente
 const JUMP_GRAVITY := 0.5        # fracao da gravidade durante o perk
 const TRACTOR_TIME := 6.0        # duracao do trator (s)
 const TRACTOR_MASS := 4.0        # quantas vezes mais pesado
-const FIRE_TIME := 3.5           # duracao do voo do foguete (s)
-const FIRE_UP := 360.0           # dashzao pra cima
-const FIRE_FWD := 130.0          # e um pouco pra frente
-const FIRE_GRAVITY := 0.55       # gravidade durante o voo
+const FIRE_TIME := 1.2           # so o tempo do rastro de faisca (s); o foguete nao muda mais nada
+const FIRE_UP := 300.0           # levantada pra cima (300 = uns 8 m de altura)
 const PERK_SPACING := 35.0       # um perk a cada tantos metros de pista
 const PERK_SKIP_START := 15.0    # sem perk nos primeiros metros
 const PERK_SKIP_END := 25.0      # nem nos ultimos
@@ -50,6 +48,7 @@ const PERK_LANE := 6.5           # ate onde o perk pode ficar pro lado
 const PERK_RADIUS := 2.0         # distancia pra pegar
 const PERK_RESPAWN := 10.0       # tempo pro perk reaparecer (s)
 const PERK_SEED := 4242
+const ICON_SCALE := 1.25         # tamanho dos icones dos perks na pista
 const MAX_SPOTS := 60            # limite da mascara de rede
 
 var main
@@ -124,8 +123,9 @@ static func apply(p, type: int) -> void:
 		TRACTOR:
 			p.chair.mass = 20.0 * TRACTOR_MASS
 		FIREWORK:
-			p.chair.gravity_scale = FIRE_GRAVITY
-			p.chair.apply_central_impulse(Vector3.UP * FIRE_UP + fwd * FIRE_FWD)
+			# So uma levantada: sobe e pronto. Gravidade, velocidade pra frente e controles
+			# ficam exatamente como estavam, entao da pra pilotar normal la em cima.
+			p.chair.apply_central_impulse(Vector3.UP * FIRE_UP)
 			p.grace = maxf(p.grace, 0.6)
 			p.ext_impulse = 0.5
 
@@ -305,55 +305,88 @@ func _pickup_model(node: Node3D, type: int) -> void:
 	ring.inner_radius = 0.8
 	ring.outer_radius = 0.95
 	_mesh(node, ring, Vector3(0.0, -0.85, 0.0), col)
+	var icon := Node3D.new()
+	icon.scale = Vector3.ONE * ICON_SCALE
+	node.add_child(icon)
+	var white := Color(1.0, 1.0, 1.0)
+	var dark := Color(0.12, 0.12, 0.16)
 	match type:
 		SHIELD:
-			# escudo: bola azul
-			var s := SphereMesh.new()
-			s.radius = 0.5
-			s.height = 1.0
-			_mesh(node, s, Vector3.ZERO, col)
+			# escudo de verdade: disco azul de frente, borda branca e uma cruz no meio
+			_cyl(icon, 0.58, 0.58, 0.1, Vector3.ZERO, white, Vector3(PI / 2.0, 0.0, 0.0))
+			_cyl(icon, 0.5, 0.5, 0.14, Vector3.ZERO, col, Vector3(PI / 2.0, 0.0, 0.0))
+			for side in [-1.0, 1.0]:
+				var sf: float = side
+				_box(icon, Vector3(0.16, 0.6, 0.05), Vector3(0.0, 0.0, 0.08 * sf), white)
+				_box(icon, Vector3(0.6, 0.16, 0.05), Vector3(0.0, 0.0, 0.08 * sf), white)
 		SLIDE:
-			# cubo de gelo deitado
-			var b := BoxMesh.new()
-			b.size = Vector3(0.9, 0.35, 0.9)
-			_mesh(node, b, Vector3.ZERO, col, Vector3(0.0, 0.0, 0.25))
+			# casca de banana: o simbolo universal de escorregar
+			var yellow := Color(1.0, 0.88, 0.2)
+			_cyl(icon, 0.07, 0.11, 0.28, Vector3(0.0, 0.32, 0.0), Color(0.45, 0.32, 0.12))
+			_ball(icon, 0.2, Vector3(0.0, 0.12, 0.0), yellow)
+			for k in 4:
+				var a := float(k) * TAU / 4.0 + 0.4
+				var petal := _box(icon, Vector3(0.24, 0.07, 0.62), Vector3(sin(a) * 0.3, -0.12, cos(a) * 0.3), yellow, Vector3(0.75, a, 0.0))
+				_box(petal, Vector3(0.16, 0.02, 0.5), Vector3(0.0, 0.045, 0.0), Color(1.0, 0.97, 0.75))
 		BOOST:
-			# cone laranja apontando pra frente
-			var c := CylinderMesh.new()
-			c.top_radius = 0.0
-			c.bottom_radius = 0.45
-			c.height = 1.1
-			_mesh(node, c, Vector3.ZERO, col, Vector3(-PI / 2.0, 0.0, 0.0))
+			# raio: tres pedacos em ziguezague
+			var bolt := Color(1.0, 0.8, 0.1)
+			_box(icon, Vector3(0.3, 0.55, 0.14), Vector3(0.12, 0.4, 0.0), bolt, Vector3(0.0, 0.0, -0.45))
+			_box(icon, Vector3(0.62, 0.2, 0.14), Vector3(0.0, 0.04, 0.0), bolt, Vector3(0.0, 0.0, 0.25))
+			_box(icon, Vector3(0.3, 0.6, 0.14), Vector3(-0.12, -0.36, 0.0), bolt, Vector3(0.0, 0.0, -0.45))
+			_cyl(icon, 0.0, 0.2, 0.3, Vector3(-0.27, -0.72, 0.0), col, Vector3(0.0, 0.0, PI - 0.45))
 		JUMP:
-			# mola verde: aneis empilhados
-			for i in 4:
+			# mola entre duas placas, com uma seta apontando pra cima
+			_cyl(icon, 0.45, 0.45, 0.08, Vector3(0.0, -0.55, 0.0), dark)
+			for k in 4:
 				var t := TorusMesh.new()
-				t.inner_radius = 0.22
-				t.outer_radius = 0.4
-				_mesh(node, t, Vector3(0.0, -0.4 + float(i) * 0.27, 0.0), col)
+				t.inner_radius = 0.2
+				t.outer_radius = 0.36
+				_mesh(icon, t, Vector3(0.0, -0.42 + float(k) * 0.2, 0.0), col, Vector3(0.12 if k % 2 == 0 else -0.12, 0.0, 0.0))
+			_cyl(icon, 0.4, 0.4, 0.08, Vector3(0.0, 0.34, 0.0), dark)
+			_cyl(icon, 0.0, 0.26, 0.34, Vector3(0.0, 0.62, 0.0), white)
 		TRACTOR:
-			# bloco roxo pesado
-			var k := BoxMesh.new()
-			k.size = Vector3(0.85, 0.85, 0.85)
-			_mesh(node, k, Vector3.ZERO, col)
-			var top := BoxMesh.new()
-			top.size = Vector3(1.05, 0.15, 1.05)
-			_mesh(node, top, Vector3(0.0, 0.5, 0.0), col.darkened(0.4))
+			# peso de academia: bloco que afina pra cima, alca e etiqueta
+			_cyl(icon, 0.34, 0.56, 0.75, Vector3(0.0, -0.15, 0.0), col.darkened(0.25))
+			var handle := TorusMesh.new()
+			handle.inner_radius = 0.16
+			handle.outer_radius = 0.26
+			_mesh(icon, handle, Vector3(0.0, 0.36, 0.0), dark, Vector3(PI / 2.0, 0.0, 0.0))
+			for side in [-1.0, 1.0]:
+				var sf2: float = side
+				_box(icon, Vector3(0.46, 0.2, 0.04), Vector3(0.0, -0.12, 0.47 * sf2), white, Vector3(-0.28 * sf2, 0.0, 0.0))
 		FIREWORK:
-			# rojao: tubo vermelho, ponta amarela e a vareta
-			var tube := CylinderMesh.new()
-			tube.top_radius = 0.22
-			tube.bottom_radius = 0.22
-			tube.height = 0.8
-			_mesh(node, tube, Vector3(0.0, 0.1, 0.0), col)
-			var tip := CylinderMesh.new()
-			tip.top_radius = 0.0
-			tip.bottom_radius = 0.26
-			tip.height = 0.4
-			_mesh(node, tip, Vector3(0.0, 0.7, 0.0), Color(1.0, 0.85, 0.15))
-			var stick := BoxMesh.new()
-			stick.size = Vector3(0.05, 0.9, 0.05)
-			_mesh(node, stick, Vector3(0.2, -0.5, 0.0), Color(0.6, 0.45, 0.25))
+			# rojao: tubo, ponta, aletas, vareta e a faisca do pavio
+			_cyl(icon, 0.2, 0.2, 0.75, Vector3(0.0, 0.1, 0.0), col)
+			_cyl(icon, 0.21, 0.21, 0.12, Vector3(0.0, 0.2, 0.0), white)
+			_cyl(icon, 0.0, 0.25, 0.4, Vector3(0.0, 0.67, 0.0), Color(1.0, 0.85, 0.15))
+			for k in 3:
+				var fa := float(k) * TAU / 3.0
+				_box(icon, Vector3(0.04, 0.3, 0.22), Vector3(sin(fa) * 0.27, -0.2, cos(fa) * 0.27), dark, Vector3(0.0, fa, 0.0))
+			_box(icon, Vector3(0.04, 0.8, 0.04), Vector3(0.14, -0.62, 0.0), Color(0.6, 0.45, 0.25))
+			_ball(icon, 0.09, Vector3(0.0, -0.36, 0.0), Color(1.0, 0.6, 0.1))
+
+
+func _cyl(parent: Node3D, r_top: float, r_bottom: float, h: float, pos: Vector3, col: Color, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var c := CylinderMesh.new()
+	c.top_radius = r_top
+	c.bottom_radius = r_bottom
+	c.height = h
+	c.radial_segments = 20
+	return _mesh(parent, c, pos, col, rot)
+
+
+func _box(parent: Node3D, size: Vector3, pos: Vector3, col: Color, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var b := BoxMesh.new()
+	b.size = size
+	return _mesh(parent, b, pos, col, rot)
+
+
+func _ball(parent: Node3D, r: float, pos: Vector3, col: Color) -> MeshInstance3D:
+	var s := SphereMesh.new()
+	s.radius = r
+	s.height = r * 2.0
+	return _mesh(parent, s, pos, col)
 
 
 func _build_hud() -> void:
