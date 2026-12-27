@@ -84,6 +84,10 @@ func _update() -> void:
 		if sha.length() == 40 and sha.is_valid_hex_number():
 			ref = sha
 	var base := "https://raw.githubusercontent.com/%s/%s/%s/%s/" % [OWNER, REPO, ref, DIR]
+	# Para testes: CGP_UPDATE_URL aponta pra outra pasta com manifest.json e os arquivos.
+	var override := OS.get_environment("CGP_UPDATE_URL")
+	if override != "":
+		base = override if override.ends_with("/") else override + "/"
 
 	# 2) lista de arquivos da versao nova
 	r = await _http_get(base + "manifest.json", ua)
@@ -138,10 +142,7 @@ func _update() -> void:
 		out.store_buffer(fresh[f])
 		out.close()
 	_save_manifest(mbytes)
-	if fresh.has("launcher.gd"):
-		_say("CADEIRA GRAND PRIX\nAtualizado pra versao %d!" % version)
-	else:
-		_say("CADEIRA GRAND PRIX\nAtualizado pra versao %d!" % version)
+	_say("CADEIRA GRAND PRIX\nAtualizado pra versao %d!" % version)
 	await get_tree().create_timer(0.6).timeout
 	_start()
 
