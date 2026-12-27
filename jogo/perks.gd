@@ -12,10 +12,11 @@ const SLIDE := 2     # deslize
 const BOOST := 3     # boost
 const JUMP := 4      # super pulo
 const TRACTOR := 5   # trator
-const TYPE_COUNT := 5
-const NAMES := ["", "SUPER RESISTENCIA", "DESLIZE", "BOOST", "SUPER PULO", "TRATOR"]
-const TIPS := ["", "nada te derruba  |  pernada vira DASH", "a cadeira desliza sem atrito", "extintor turbinado e tanque infinito", "gravidade fraca: voe por cima de tudo", "pesadao: sai empurrando tudo"]
-const COLORS := [Color(1, 1, 1), Color(0.25, 0.55, 1.0), Color(0.3, 0.95, 0.95), Color(1.0, 0.5, 0.1), Color(0.35, 0.9, 0.3), Color(0.7, 0.35, 0.95)]
+const FIREWORK := 6  # foguete: dashzao pra cima
+const TYPE_COUNT := 6
+const NAMES := ["", "SUPER RESISTENCIA", "DESLIZE", "BOOST", "SUPER PULO", "TRATOR", "FOGUETE"]
+const TIPS := ["", "nada te derruba  |  pernada vira DASH", "a cadeira desliza sem atrito", "extintor turbinado e tanque infinito", "gravidade fraca: voe por cima de tudo", "pesadao: sai empurrando tudo", "sobe feito rojao: gire e de mortal no ar pra ganhar boost"]
+const COLORS := [Color(1, 1, 1), Color(0.25, 0.55, 1.0), Color(0.3, 0.95, 0.95), Color(1.0, 0.5, 0.1), Color(0.35, 0.9, 0.3), Color(0.7, 0.35, 0.95), Color(1.0, 0.25, 0.4)]
 
 # ---- Numeros para brincar ----
 const SHIELD_TIME := 5.0         # duracao da super resistencia (s)
@@ -38,6 +39,10 @@ const JUMP_FWD := 80.0           # impulso pra frente
 const JUMP_GRAVITY := 0.5        # fracao da gravidade durante o perk
 const TRACTOR_TIME := 6.0        # duracao do trator (s)
 const TRACTOR_MASS := 4.0        # quantas vezes mais pesado
+const FIRE_TIME := 3.5           # duracao do voo do foguete (s)
+const FIRE_UP := 360.0           # dashzao pra cima
+const FIRE_FWD := 130.0          # e um pouco pra frente
+const FIRE_GRAVITY := 0.55       # gravidade durante o voo
 const PERK_SPACING := 35.0       # um perk a cada tantos metros de pista
 const PERK_SKIP_START := 15.0    # sem perk nos primeiros metros
 const PERK_SKIP_END := 25.0      # nem nos ultimos
@@ -55,6 +60,7 @@ var send_t := 0.0
 var last_mask := -1
 var heard_perk := 0
 var heard_time := 0.0
+var fw_prev := {}                # jogador -> estava voando de foguete
 
 
 # ================================================================ efeitos no jogador
@@ -72,6 +78,8 @@ static func duration(type: int) -> float:
 			return JUMP_TIME
 		TRACTOR:
 			return TRACTOR_TIME
+		FIREWORK:
+			return FIRE_TIME
 	return 0.0
 
 
@@ -115,6 +123,11 @@ static func apply(p, type: int) -> void:
 			p.grace = maxf(p.grace, 0.5)
 		TRACTOR:
 			p.chair.mass = 20.0 * TRACTOR_MASS
+		FIREWORK:
+			p.chair.gravity_scale = FIRE_GRAVITY
+			p.chair.apply_central_impulse(Vector3.UP * FIRE_UP + fwd * FIRE_FWD)
+			p.grace = maxf(p.grace, 0.6)
+			p.ext_impulse = 0.5
 
 
 # Roda todo tick de fisica no host/local.
@@ -226,7 +239,7 @@ func _build_spots() -> void:
 		total += a.distance_to(b)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = PERK_SEED
-	var order: Array = [SHIELD, BOOST, SLIDE, JUMP, TRACTOR]
+	var order: Array = [SHIELD, BOOST, FIREWORK, SLIDE, JUMP, TRACTOR]
 	var dist := PERK_SKIP_START
 	var n := 0
 	while dist < total - PERK_SKIP_END and spots.size() < MAX_SPOTS:
@@ -326,6 +339,21 @@ func _pickup_model(node: Node3D, type: int) -> void:
 			var top := BoxMesh.new()
 			top.size = Vector3(1.05, 0.15, 1.05)
 			_mesh(node, top, Vector3(0.0, 0.5, 0.0), col.darkened(0.4))
+		FIREWORK:
+			# rojao: tubo vermelho, ponta amarela e a vareta
+			var tube := CylinderMesh.new()
+			tube.top_radius = 0.22
+			tube.bottom_radius = 0.22
+			tube.height = 0.8
+			_mesh(node, tube, Vector3(0.0, 0.1, 0.0), col)
+			var tip := CylinderMesh.new()
+			tip.top_radius = 0.0
+			tip.bottom_radius = 0.26
+			tip.height = 0.4
+			_mesh(node, tip, Vector3(0.0, 0.7, 0.0), Color(1.0, 0.85, 0.15))
+			var stick := BoxMesh.new()
+			stick.size = Vector3(0.05, 0.9, 0.05)
+			_mesh(node, stick, Vector3(0.2, -0.5, 0.0), Color(0.6, 0.45, 0.25))
 
 
 func _build_hud() -> void:
@@ -408,7 +436,76 @@ func _process(delta: float) -> void:
 	if main.net_mode == "host":
 		_send_mask(delta)
 	_update_auras()
+	_update_fireworks()
 	_update_hud()
+
+
+# Foguete: rastro de faisca enquanto voa e estouro colorido quando acaba (em todas as maquinas).
+func _update_fireworks() -> void:
+	for p in main.players:
+		if not is_instance_valid(p) or p.chair == null:
+			continue
+		var flying: bool = p.perk == FIREWORK and p.seated
+		var was: bool = fw_prev.get(p, false)
+		var trail: CPUParticles3D = null
+		if p.chair.has_meta("fw_trail"):
+			trail = p.chair.get_meta("fw_trail")
+		if flying and trail == null:
+			trail = _sparks(60, 0.5, Color(1.0, 0.8, 0.3))
+			trail.one_shot = false
+			trail.explosiveness = 0.0
+			trail.direction = Vector3.DOWN
+			trail.spread = 25.0
+			trail.initial_velocity_min = 4.0
+			trail.initial_velocity_max = 9.0
+			p.chair.add_child(trail)
+			trail.position = Vector3(0.0, 0.1, 0.0)
+			p.chair.set_meta("fw_trail", trail)
+		if trail != null:
+			trail.emitting = flying
+		if flying and not was and main.sounds != null:
+			main.sounds.play("foguete", p.chair.global_position)
+		if was and not flying:
+			burst(p.chair.global_position + Vector3.UP)
+		fw_prev[p] = flying
+
+
+func _sparks(amount: int, life: float, col: Color) -> CPUParticles3D:
+	var fx := CPUParticles3D.new()
+	fx.amount = amount
+	fx.lifetime = life
+	fx.local_coords = false
+	fx.gravity = Vector3(0.0, -6.0, 0.0)
+	var m := SphereMesh.new()
+	m.radius = 0.08
+	m.height = 0.16
+	m.radial_segments = 6
+	m.rings = 3
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = col
+	m.material = mat
+	fx.mesh = m
+	return fx
+
+
+# Estouro de fogos: tres cores, pra todo lado.
+func burst(pos: Vector3) -> void:
+	for col in [Color(1.0, 0.3, 0.4), Color(1.0, 0.9, 0.3), Color(0.3, 0.8, 1.0)]:
+		var c: Color = col
+		var fx := _sparks(70, 1.1, c)
+		fx.one_shot = true
+		fx.explosiveness = 1.0
+		fx.direction = Vector3.UP
+		fx.spread = 180.0
+		fx.initial_velocity_min = 6.0
+		fx.initial_velocity_max = 15.0
+		add_child(fx)
+		fx.global_position = pos
+		fx.emitting = true
+		get_tree().create_timer(2.0).timeout.connect(fx.queue_free)
+	if main.sounds != null:
+		main.sounds.play("estouro", pos)
 
 
 func _mask() -> int:

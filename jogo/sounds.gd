@@ -32,6 +32,9 @@ func setup(m) -> void:
 	bank["pop"] = _sweep(0.09, 280.0, 950.0, 0.0)
 	bank["squeak"] = _sweep(0.2, 1400.0, 2700.0, 1.0)
 	bank["tchau"] = _sweep(0.55, 1900.0, 380.0, 0.0)
+	bank["foguete"] = _sweep(0.6, 500.0, 2600.0, 0.0)
+	bank["estouro"] = _boom()
+	bank["manobra"] = _sweep(0.3, 900.0, 1900.0, 0.0)
 
 
 func _wav(samples: PackedFloat32Array) -> AudioStreamWAV:
@@ -99,6 +102,19 @@ func _bonk() -> AudioStreamWAV:
 		var s := sin(TAU * 540.0 * t) * exp(-t * 30.0) + 0.5 * sin(TAU * 1460.0 * t) * exp(-t * 55.0)
 		s += randf_range(-1.0, 1.0) * 0.5 * exp(-t * 400.0)
 		out[i] = s * 0.8
+	return _wav(out)
+
+
+# Estouro de fogos: pancada grave com chiado.
+func _boom() -> AudioStreamWAV:
+	var n := int(0.7 * RATE)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / float(RATE)
+		lp = lerpf(lp, randf_range(-1.0, 1.0), 0.25)
+		out[i] = (lp * 1.5 * exp(-t * 6.0) + sin(TAU * 70.0 * t) * exp(-t * 9.0) + randf_range(-1.0, 1.0) * 0.25 * exp(-t * 3.0) * absf(sin(t * 90.0))) * 0.8
 	return _wav(out)
 
 

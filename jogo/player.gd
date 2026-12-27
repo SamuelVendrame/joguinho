@@ -25,6 +25,16 @@ const UPRIGHT_DAMP := 25.0     # amortecimento do balanco
 const CHAIR_FRICTION := 0.04   # rodinha escorregadia
 const GHOST_MIN_SPEED := 6.0    # so trata "quina invisivel" acima dessa velocidade
 const GHOST_MIN_DV := 3.5       # ...e se a freada num tick for maior que isso
+const AIR_SPIN := 110.0        # forca do giro no ar (A/D)
+const AIR_SPIN_MAX := 9.0      # velocidade maxima de giro no ar (rad/s; 6.28 = uma volta por segundo)
+const AIR_FLIP := 46.0         # tranco do mortal no ar (pernada)
+const AIR_DAMP := 0.15         # no ar a cadeira gira solta
+const GROUND_DAMP := 1.2       # no chao ela para de girar logo
+const TRICK_MIN := 0.75        # voltas minimas pra valer manobra
+const TRICK_BOOST := 70.0      # impulso de premio por volta
+const TRICK_BOOST_MAX := 260.0
+const RESEAT_TIME := 6.0        # segundos caido ate voltar sozinho pra cadeira
+const RESEAT_SHATTER := 4.0     # idem quando foi despedacado por tiro
 const KNOCK_PUSH := 90.0       # empurrao na cadeira no tiro de longe (knockdown)
 const CHAIR_DAMP := 0.22       # freio do ar: menor = mantem mais o embalo em plano e subida
 const HOP_FORCE := 14.0        # pulinho do boneco caido
@@ -61,6 +71,13 @@ var grace := 1.0
 var hop_cd := 0.0
 var prev_vel := Vector3.ZERO
 var firing := false
+var on_ground := true        # tem chao logo embaixo da cadeira
+var air_time := 0.0
+var spin_acc := 0.0          # giro acumulado no ar (rad)
+var flip_acc := 0.0          # cambalhota acumulada no ar (rad)
+var trick_free := false      # o jogador pediu manobra neste pulo: sem equilibrio automatico
+var trick_text := ""         # ultima manobra acertada (o Main mostra na tela)
+var trick_seq := 0           # sobe a cada manobra acertada
 var ext_impulse := 0.0       # >0 logo apos um empurrao proposital (coice, tiro): nao tratar como quina
 
 # ---- Escopeta ----
@@ -297,6 +314,13 @@ func do_kick() -> bool:
 		return false
 	if Perks.dash(self):
 		return true
+	if not on_ground and air_time > 0.12:
+		# no ar a pernada vira mortal pra tras
+		kick_cd = KICK_COOLDOWN
+		kick_anim = KICK_ANIM
+		trick_free = true
+		chair.apply_torque_impulse(chair.global_transform.basis.x * AIR_FLIP)
+		return true
 	kick_cd = KICK_COOLDOWN
 	kick_anim = KICK_ANIM
 	# Cadeira tombada: endireita antes
@@ -414,6 +438,7 @@ func _seated_update(delta: float, fire: bool, axis: float) -> void:
 	foam.emitting = firing
 
 	_keep_upright()
+	_tricks(delta, axis)
 
 	# Batida forte ou cadeira tombada = boneco voa
 	grace -= delta
@@ -429,7 +454,7 @@ func _seated_update(delta: float, fire: bool, axis: float) -> void:
 			v = chair.linear_velocity
 		elif dv_flat > CRASH_DV or absf(dv.y) > CRASH_DV_FALL:
 			eject(Vector3.UP * 4.0)
-		elif chair.global_transform.basis.y.dot(Vector3.UP) < TIP_LIMIT:
+		elif on_ground and chair.global_transform.basis.y.dot(Vector3.UP) < TIP_LIMIT:
 			tipped_time += delta
 			if tipped_time > TIP_TIME:
 				eject(Vector3.UP * 3.0)
@@ -471,21 +496,80 @@ func _ghost_stop(dv: Vector3) -> bool:
 
 # Mola que puxa a cadeira pra ficar em pe em relacao ao chao embaixo dela.
 func _keep_upright() -> void:
-	if UPRIGHT_K <= 0.0:
-		return
 	var target_up := Vector3.UP
 	var from := chair.global_position + Vector3.UP * 0.5
-	var q := PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * 3.0)
+	var q := PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * 3.5)
 	q.exclude = [chair.get_rid()]
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	var near := false
+	on_ground = false
 	if not hit.is_empty():
 		var n: Vector3 = hit["normal"]
+		var hp: Vector3 = hit["position"]
+		near = true
+		on_ground = from.y - hp.y < 1.3
 		if n.y > 0.6:
 			target_up = n
+	chair.angular_damp = GROUND_DAMP if on_ground else AIR_DAMP
+	if UPRIGHT_K <= 0.0:
+		return
+	# No ar, depois que o jogador pediu manobra, a cadeira gira livre;
+	# so volta a ajudar um pouco quando o chao esta chegando, pra dar pra pousar.
+	var k := 1.0
+	if not on_ground:
+		if trick_free:
+			k = 0.35 if near and chair.linear_velocity.y < 0.0 else 0.0
+		else:
+			k = 0.5
+	if k <= 0.0:
+		return
 	var up := chair.global_transform.basis.y
 	var w := chair.angular_velocity
 	var w_tilt := w - up * w.dot(up)  # so o balanco, sem mexer no giro em torno do proprio eixo
-	chair.apply_torque(up.cross(target_up) * UPRIGHT_K - w_tilt * UPRIGHT_DAMP)
+	chair.apply_torque((up.cross(target_up) * UPRIGHT_K - w_tilt * UPRIGHT_DAMP) * k)
+
+
+# Manobras: no ar, A/D gira e a pernada da mortal. Pousou em pe depois de girar = boost.
+func _tricks(delta: float, axis: float) -> void:
+	if not on_ground:
+		air_time += delta
+		var up := chair.global_transform.basis.y
+		var w := chair.angular_velocity
+		var wy := w.dot(up)
+		if absf(axis) > 0.1 and air_time > 0.12:
+			trick_free = true
+			# acelera o giro ate um limite, pra nao virar liquidificador
+			if -axis * wy < AIR_SPIN_MAX:
+				chair.apply_torque(up * -axis * AIR_SPIN)
+		spin_acc += absf(wy) * delta
+		flip_acc += absf(w.dot(chair.global_transform.basis.x)) * delta
+		return
+	if air_time > 0.45 and chair.global_transform.basis.y.dot(Vector3.UP) > 0.55:
+		var spins := spin_acc / TAU
+		var flips := flip_acc / TAU
+		var parts: Array[String] = []
+		if spins >= TRICK_MIN:
+			parts.append("GIRO %d" % (int(round(spins * 2.0)) * 180))
+		if flips >= TRICK_MIN:
+			var nf := int(round(flips))
+			parts.append("MORTAL" if nf <= 1 else "MORTAL x%d" % nf)
+		if not parts.is_empty():
+			var total := (spins if spins >= TRICK_MIN else 0.0) + (flips if flips >= TRICK_MIN else 0.0)
+			var v := chair.linear_velocity
+			var dir := Vector3(v.x, 0.0, v.z)
+			if dir.length() < 1.0:
+				dir = -chair.global_transform.basis.z
+				dir.y = 0.0
+			chair.apply_central_impulse(dir.normalized() * minf(TRICK_BOOST * total, TRICK_BOOST_MAX))
+			fuel = 100.0
+			grace = maxf(grace, 0.5)
+			ext_impulse = 0.3
+			trick_text = " + ".join(parts)
+			trick_seq += 1
+	air_time = 0.0
+	spin_acc = 0.0
+	flip_acc = 0.0
+	trick_free = false
 
 
 func _ragdoll_update(delta: float, fire: bool) -> void:
@@ -498,7 +582,7 @@ func _ragdoll_update(delta: float, fire: bool) -> void:
 	if eject_time > (2.5 if shatter else 1.0) and to_chair.length() < 1.6:
 		reseat()
 		return
-	if eject_time > (4.0 if shatter else 6.0):
+	if eject_time > (RESEAT_SHATTER if shatter else RESEAT_TIME):
 		reseat()
 		return
 	# Segurar o botao do extintor faz o boneco se jogar na direcao da cadeira
@@ -638,6 +722,8 @@ func write_state(out: PackedFloat32Array) -> void:
 	if has_gun:
 		flags += 8
 	flags += 16 * clampi(shells, 0, 3)
+	if shatter:
+		flags += 1024
 	if kick_anim > 0.0:
 		flags += 64
 	flags += 128 * clampi(perk, 0, 7)
@@ -664,6 +750,7 @@ func read_state(d: PackedFloat32Array, o: int) -> int:
 	gone = (flags & 4) != 0
 	has_gun = (flags & 8) != 0
 	shells = (flags >> 4) & 3
+	shatter = (flags & 1024) != 0
 	gun_node.visible = has_gun
 	var kicking := (flags & 64) != 0
 	if kicking and not kick_flag_prev:

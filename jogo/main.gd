@@ -97,7 +97,7 @@ var dyn_refresh := 0
 # Escopeta
 const GUN_SHELLS := 2
 const RESPAWN_BACK := 14.0  # metros pra tras do ultimo ponto seguro ao voltar pra pista
-const OUT_LIMIT := 1.2      # segundos fora da pista (ou em cima da parede) ate voltar
+const FALL_DEPTH := 14.0    # quantos metros abaixo da pista conta como ter caido
 const KILL_RANGE := 20.0   # ate essa distancia (m) o tiro despedaca
 const SHOT_SPREAD := 0.06  # espalhamento dos chumbos (menor = mais preciso)
 const AIM_SENS := 0.0032   # sensibilidade do mouse em primeira pessoa
@@ -112,7 +112,12 @@ const PICKUP_SPOTS := [
 ]
 var pickups: Array = []          # {node, active, timer}
 var safe_z := {}             # jogador -> z do ultimo ponto seguro na pista
-var out_time := {}           # jogador -> segundos seguidos fora da pista
+var trick_seen := {}         # jogador -> ultima manobra ja mostrada
+var trick_lbl: Label
+var down_bar: ProgressBar     # tempo que falta pra voltar pra cadeira
+var down_lbl: Label
+var down_t := 0.0
+var trick_time := 0.0
 var pending_shots: Array = []    # [jogador, direcao]
 var pending_kicks: Array = []    # jogadores que pediram pernada
 var aiming := false
@@ -344,6 +349,43 @@ func _build_hud() -> void:
 	gun_hint.add_theme_constant_override("outline_size", 8)
 	layer.add_child(gun_hint)
 
+	trick_lbl = Label.new()
+	trick_lbl.anchor_left = 0.0
+	trick_lbl.anchor_right = 1.0
+	trick_lbl.anchor_top = 0.22
+	trick_lbl.anchor_bottom = 0.22
+	trick_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	trick_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	trick_lbl.add_theme_font_size_override("font_size", 44)
+	trick_lbl.add_theme_color_override("font_color", Color(1.0, 0.9, 0.2))
+	trick_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
+	trick_lbl.add_theme_constant_override("outline_size", 10)
+	layer.add_child(trick_lbl)
+
+	down_lbl = Label.new()
+	down_lbl.anchor_left = 0.0
+	down_lbl.anchor_right = 1.0
+	down_lbl.anchor_top = 0.68
+	down_lbl.anchor_bottom = 0.68
+	down_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	down_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	down_lbl.add_theme_font_size_override("font_size", 20)
+	down_lbl.add_theme_color_override("font_outline_color", Color.BLACK)
+	down_lbl.add_theme_constant_override("outline_size", 8)
+	down_lbl.visible = false
+	layer.add_child(down_lbl)
+	down_bar = ProgressBar.new()
+	down_bar.anchor_left = 0.35
+	down_bar.anchor_right = 0.65
+	down_bar.anchor_top = 0.73
+	down_bar.anchor_bottom = 0.73
+	down_bar.offset_bottom = 22.0
+	down_bar.show_percentage = false
+	down_bar.max_value = 1.0
+	down_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	down_bar.visible = false
+	layer.add_child(down_bar)
+
 	ip_box = LineEdit.new()
 	ip_box.placeholder_text = "IP do host (ex: 26.10.20.30) e ENTER"
 	ip_box.custom_minimum_size = Vector2(460.0, 48.0)
@@ -385,7 +427,7 @@ func _refresh_info() -> void:
 		big.text = str(maxi(int(ceil(countdown)), 1))
 	elif state == RACE:
 		var extra := "" if net_mode == "client" else "  |  R reinicia"
-		info.text = "Vire o bico: A/D ou setas  |  Extintor: W, Espaco ou seta pra cima%s\n%s  |  Pernada: clique do scroll (ou S)  |  Botao direito: primeira pessoa  |  Esc: pausa" % [extra, zoom_tip]
+		info.text = "Vire o bico: A/D ou setas  |  Extintor: W, Espaco ou seta pra cima%s\n%s  |  Pernada: scroll ou S  |  No ar: A/D gira, pernada da mortal  |  Botao direito: primeira pessoa  |  Esc: pausa" % [extra, zoom_tip]
 
 
 func _my_ips() -> String:
@@ -627,6 +669,20 @@ func _process(delta: float) -> void:
 			pass
 
 	_update_pickups(delta)
+	# barrinha de quanto falta pra voltar pra cadeira
+	var dp = _mouse_player()
+	var down: bool = dp != null and state == RACE and not dp.seated and not dp.gone
+	down_t = down_t + delta if down else 0.0
+	down_bar.visible = down
+	down_lbl.visible = down
+	if down:
+		var limit: float = dp.RESEAT_SHATTER if dp.shatter else dp.RESEAT_TIME
+		down_bar.value = clampf(down_t / limit, 0.0, 1.0)
+		down_lbl.text = "Voltando pra cadeira em %.1f s   (segure o extintor pra se jogar ate ela)" % maxf(limit - down_t, 0.0)
+	if trick_time > 0.0:
+		trick_time -= delta
+		if trick_time <= 0.0:
+			trick_lbl.text = ""
 	_update_aim()
 	_refresh_info()
 	for i in players.size():
@@ -915,7 +971,7 @@ func _clear_players() -> void:
 		p.queue_free()
 	players.clear()
 	safe_z.clear()
-	out_time.clear()
+	trick_seen.clear()
 	joined.clear()
 	bars.clear()
 	for c in bars_box.get_children():
@@ -945,7 +1001,7 @@ func _restart() -> void:
 		pk["timer"] = 0.0
 	pending_shots.clear()
 	safe_z.clear()
-	out_time.clear()
+	trick_seen.clear()
 	pending_kicks.clear()
 	perks.reset()
 	pads.reset()
@@ -962,20 +1018,22 @@ func _race() -> void:
 		var ground := _track_point(f.z)
 		var cpos: Vector3 = p.chair.global_position
 		var cground := _track_point(cpos.z)
-		var inside: bool = absf(cpos.x) < TRACK_W / 2.0 - 0.05 and absf(cpos.y - cground.y) < 6.0
-		# ultimo ponto seguro: sentado, dentro da pista e perto do chao
-		if p.seated and inside and absf(cpos.y - cground.y) < 2.5:
+		var inside: bool = absf(cpos.x) < TRACK_W / 2.0 - 0.05
+		# ultimo ponto seguro: sentado, dentro da pista e com chao embaixo
+		if p.seated and inside and p.on_ground:
 			safe_z[p] = cpos.z
-			out_time[p] = 0.0
-		elif p.seated and not inside:
-			out_time[p] = out_time.get(p, 0.0) + get_process_delta_time()
-		# caiu da pista, saiu voando pra longe ou ficou tempo demais por fora/em cima da parede:
-		# volta pra tras do ultimo ponto seguro (cair nao pode ser atalho)
-		if f.y < ground.y - 12.0 or absf(f.x) > TRACK_W / 2.0 + 70.0 or out_time.get(p, 0.0) > OUT_LIMIT:
+		# Sair da pista pode; o que nao pode e cair virar atalho. Quem despenca la embaixo
+		# (ou sai voando pra muito longe) volta pra tras do ultimo ponto seguro.
+		if f.y < ground.y - FALL_DEPTH or absf(f.x) > TRACK_W / 2.0 + 70.0:
 			var back_z: float = minf(safe_z.get(p, cpos.z) + RESPAWN_BACK, -6.0)
 			p.respawn(_track_point(back_z) + Vector3.UP * 1.5)
-			out_time[p] = 0.0
 			continue
+		# manobra acertada: mostra na tela de quem fez
+		if p.trick_seq != trick_seen.get(p, 0):
+			trick_seen[p] = p.trick_seq
+			_show_trick(p.index, p.trick_text)
+			if net_mode == "host":
+				rpc("net_trick", p.index, p.trick_text)
 		# so vence quem cruza a chegada por dentro da pista
 		if p.seated and inside and cpos.z < finish_z:
 			state = DONE
@@ -1157,6 +1215,22 @@ func _on_peer_disconnected(id: int) -> void:
 	for p in players:
 		if p.peer_id == id and not p.gone:
 			p.mark_gone()
+
+
+func _show_trick(idx: int, text: String) -> void:
+	if idx < 0 or idx >= players.size():
+		return
+	var p = players[idx]
+	sounds.play("manobra", p.chair.global_position)
+	if p == _mouse_player():
+		trick_lbl.text = text + "!  +BOOST"
+		trick_time = 1.8
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_trick(idx: int, text: String) -> void:
+	if net_mode == "client":
+		_show_trick(idx, text)
 
 
 @rpc("authority", "call_remote", "reliable")
