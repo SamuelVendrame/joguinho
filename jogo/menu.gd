@@ -12,6 +12,7 @@ const COL_BTN := Color(0.17, 0.19, 0.27, 0.96)
 const COL_ACCENT := Color(1.0, 0.55, 0.1)
 const COL_WARN := Color(1.0, 0.35, 0.3)
 const CONFIG_PATH := "user://config.json"
+const HudScript = preload("res://hud.gd")   # nomes dos jogadores
 const CAM_SWAY := 6.0           # quanto a camera passeia de um lado pro outro no menu
 const CAM_SPEED := 0.12
 
@@ -30,6 +31,7 @@ var cam_t := 0.0
 var version_lbl: Label
 var banner_lbl: Label
 var custom_btn: Button
+var name_edit: LineEdit
 var local_list: RichTextLabel
 var local_start: Button
 var host_ip_lbl: Label
@@ -187,18 +189,33 @@ func _list(box: Container) -> RichTextLabel:
 
 func _build_main() -> void:
 	var box := _screen("main", true)
-	_label(box, "CADEIRA\nGRAND PRIX", 46, COL_ACCENT)
+	box.add_theme_constant_override("separation", 8)
+	_label(box, "CADEIRA\nGRAND PRIX", 40, COL_ACCENT)
 	version_lbl = _label(box, "", 16, Color(0.7, 0.72, 0.8))
 	banner_lbl = _label(box, "", 18, COL_WARN)
 	banner_lbl.visible = false
-	_spacer(box, 6.0)
+	# nome do jogador (salvo em user://config.json; o hud.gd cuida de limpar e espalhar)
+	var name_row := HBoxContainer.new()
+	name_row.add_theme_constant_override("separation", 10)
+	box.add_child(name_row)
+	_label(name_row, "Seu nome", 18, Color(0.7, 0.72, 0.8)).autowrap_mode = TextServer.AUTOWRAP_OFF
+	name_edit = LineEdit.new()
+	name_edit.max_length = HudScript.NAME_MAX
+	name_edit.placeholder_text = HudScript.DEFAULT_NAME
+	name_edit.custom_minimum_size = Vector2(0.0, 44.0)
+	name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_edit.text = HudScript.saved_name()
+	name_edit.text_changed.connect(_on_name_changed)
+	name_edit.text_submitted.connect(_on_name_done)
+	name_edit.focus_exited.connect(_on_name_done.bind(""))
+	name_edit.gui_input.connect(_on_name_gui_input)
+	name_row.add_child(name_edit)
 	first_focus["main"] = _button(box, "JOGAR LOCAL", on_local, true)
 	_button(box, "HOSPEDAR", on_host, true)
 	_button(box, "ENTRAR", on_join, true)
 	custom_btn = _button(box, "PERSONALIZAR", on_customize, true)
 	_button(box, "CONTROLES", on_controls, true)
 	_button(box, "SAIR", on_quit, true)
-	_spacer(box, 4.0)
 	_label(box, "Atalhos: H hospeda, J entra", 15, Color(0.6, 0.62, 0.7))
 
 
@@ -399,6 +416,8 @@ func _players_text() -> String:
 	for p in m.players:
 		var col: Color = p.color
 		var who := "J%d" % (p.index + 1)
+		if m.get("hud") != null:
+			who = m.hud.name_of(p)  # ja vem limpo (sem colchetes), nao quebra o BBCode
 		var extra := ""
 		if m.net_mode == "local":
 			extra = _device_name(p)
@@ -459,6 +478,8 @@ func _refresh() -> void:
 			var w: int = m.winner_index
 			if w >= 0 and w < m.players.size():
 				end_title.text = "JOGADOR %d VENCEU!" % (w + 1)
+				if m.get("hud") != null:
+					end_title.text = "%s VENCEU!" % m.hud.name_at(w).to_upper()
 				var wc: Color = m.players[w].color
 				end_title.add_theme_color_override("font_color", wc)
 			else:
@@ -485,6 +506,34 @@ func _save_config_value(key: String, value) -> void:
 	if f != null:
 		f.store_string(JSON.stringify(cfg))
 		f.close()
+
+
+# ---------------------------------------------------------------- nome do jogador
+
+# A cada tecla: guarda e espalha o nome limpo (o texto do campo so e arrumado ao sair dele,
+# pra nao atrapalhar quem esta digitando).
+func _on_name_changed(text: String) -> void:
+	if m.get("hud") != null:
+		m.hud.set_my_name(text)
+	else:
+		_save_config_value("name", HudScript.clean_name(text))
+
+
+func _on_name_done(_text: String) -> void:
+	var clean := HudScript.clean_name(name_edit.text)
+	if name_edit.text != clean:
+		name_edit.text = clean
+	_on_name_changed(clean)
+	if name_edit.has_focus():
+		name_edit.release_focus()
+
+
+# Esc com o campo de nome em foco so tira o foco (senao o campo engole a tecla).
+func _on_name_gui_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k != null and k.pressed and not k.echo and k.physical_keycode == KEY_ESCAPE:
+		name_edit.accept_event()
+		name_edit.release_focus()
 
 
 # ---------------------------------------------------------------- botoes

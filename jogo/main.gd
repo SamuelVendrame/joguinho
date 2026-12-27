@@ -14,6 +14,7 @@ const PistaScript = preload("res://pista.gd")
 const PadsScript = preload("res://pads.gd")
 const CrossScript = preload("res://crosshair.gd")
 const SoundsScript = preload("res://sounds.gd")
+const HudScript = preload("res://hud.gd")
 
 const PORT := 24565
 const TRACK_W := 18.0
@@ -125,6 +126,7 @@ var look_yaw := 0.0
 var look_pitch := 0.0
 var fp_gun: Node3D
 var fp_recoil := 0.0
+var hud   # no "Hud" (hud.gd): nomes dos jogadores e HUD de corrida
 var sounds   # no "Sons" (sounds.gd): vozes e barulhos dos bonecos
 var pads   # no "Pads" (pads.gd): faixas de boost e de gelo no chao
 var cross: Control          # mira (crosshair.gd)
@@ -181,6 +183,10 @@ func _ready() -> void:
 	sounds.name = "Sons"
 	add_child(sounds)
 	sounds.setup(self)
+	hud = HudScript.new()
+	hud.name = "Hud"
+	add_child(hud)
+	hud.setup(self)
 
 	if FileAccess.file_exists("res://manifest.json"):
 		var mj = JSON.parse_string(FileAccess.get_file_as_string("res://manifest.json"))
@@ -963,6 +969,7 @@ func _spawn_player(dev: String, peer: int):
 		my_index = idx
 	_add_bar(p.color, label)
 	cosmetics.on_spawn(p)
+	hud.on_spawn(p)
 	return p
 
 
@@ -978,6 +985,7 @@ func _clear_players() -> void:
 		c.queue_free()
 	my_index = -1
 	cosmetics.reset()
+	hud.reset()
 
 
 func _start_countdown() -> void:
@@ -1222,6 +1230,7 @@ func _show_trick(idx: int, text: String) -> void:
 		return
 	var p = players[idx]
 	sounds.play("manobra", p.chair.global_position)
+	hud.on_trick(idx, text)
 	if p == _mouse_player():
 		trick_lbl.text = text + "!  +BOOST"
 		trick_time = 1.8

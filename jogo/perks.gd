@@ -622,7 +622,10 @@ func _update_hud() -> void:
 			heard_time = 0.0
 		return
 	var t: int = clampi(mp.perk, 0, TYPE_COUNT)
-	hud.text = "%s  %.1fs  |  %s" % [NAMES[t], maxf(mp.perk_time, 0.0), TIPS[t]]
+	# o painel do jogador (hud.gd) ja mostra nome e tempo do perk; aqui fica so a dica, pequena
+	hud.text = TIPS[t] if main.get("hud") != null else "%s  %.1fs  |  %s" % [NAMES[t], maxf(mp.perk_time, 0.0), TIPS[t]]
+	if main.get("hud") != null:
+		hud.add_theme_font_size_override("font_size", 16)
 	hud.add_theme_color_override("font_color", COLORS[t])
 	# som quando o seu jogador pega um perk (tipo novo, ou o tempo voltou a subir)
 	if mp.perk != heard_perk or mp.perk_time > heard_time + 0.5:
