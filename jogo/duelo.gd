@@ -10,6 +10,8 @@ extends Node3D
 # net_throw, net_act).
 
 const LutScript = preload("res://lutador.gd")
+const EmoteWheel = preload("res://emotes.gd")
+const FpArms = preload("res://fparms.gd")
 const VolScript = preload("res://voluntario.gd")
 const Estilo = preload("res://estilo.gd")
 const HudScript = preload("res://hud.gd")
@@ -18,9 +20,9 @@ const UI = preload("res://ui.gd")
 # ---- Primeira pessoa (quem esta lutando ve pelos olhos do boneco) ----
 const MOUSE_SENS := 0.0026     # radianos por pixel de mouse
 const PITCH_MAX := 1.22        # limite de olhar pra cima/baixo (~70 graus)
-const FP_FOV := 92.0           # aberto: a luta e colada (menos de 1 m) e os bracos precisam caber na tela
-const FP_DROP := 0.0           # camera na altura dos olhos...
-const FP_AHEAD := 0.13         # ...na frente do rosto: nada do proprio corpo entra na tela, so os bracos quando sobem
+const FP_FOV := 90.0           # aberto: a luta e colada (menos de 1 m) e os bracos precisam caber na tela
+const FP_EYE := 1.66           # altura dos olhos em pe
+const FP_AHEAD := 0.08         # um tico na frente do eixo do corpo
 const FP_PITCH := -0.18        # olhar inicial, levemente pra baixo
 const OVER_FOV := 46.0         # camera de cima (plateia)
 
@@ -40,13 +42,13 @@ const SKINS := [Color(0.94, 0.82, 0.72), Color(0.89, 0.79, 0.68), Color(0.84, 0.
 const HAIRS := [Color(0.11, 0.11, 0.12), Color(0.29, 0.17, 0.09), Color(0.42, 0.29, 0.17), Color(0.7, 0.26, 0.12),
 	Color(0.85, 0.7, 0.29), Color(0.73, 0.73, 0.71)]
 const STYLES := ["curto", "curto", "comprido", "coque", "careca"]
-const NET_VERSION := 2         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
+const NET_VERSION := 4         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
 const NET_PORT := 24565        # a mesma porta da corrida e das cadeiras
 const MAX_CLIENTS := 15
 const SNAP_EVERY := 2          # um retrato a cada N passos de fisica (60 / 2 = 30 por segundo)
 const PING_EVERY := 30         # o host mede o atraso de cada cliente a cada N passos
 const GRACE_MAX := 0.12        # teto da folga de parry pra quem defende de longe (s)
-const STATES := ["livre", "soco", "parry", "rasteira", "levanta", "atordoado", "caido", "ko"]
+const STATES := ["livre", "soco", "parry", "rasteira", "levanta", "atordoado", "caido", "ko", "voadora", "pouso"]
 
 enum { SETUP, INTRO, FIGHT, RESULT, CHAMP }
 
@@ -87,6 +89,20 @@ var look_pitch := FP_PITCH
 var fp_on := false
 var fp_eye := Vector3.ZERO
 var fp_roll := 0.0
+var fp_h := 1.66
+var fp_dip := 0.0
+var fp_bob := 0.0
+var fp_step := 0.0
+var fp_kick := 0.0
+var fp_kick_side := 1.0
+var fp_state := ""
+var fp_was_floor := true
+var fp_last_look := Vector2.ZERO
+var fp_arms: Node3D = null     # bracos e pernas da primeira pessoa (filho da camera)
+var hit_flash := 0.0
+var hit_rect: ColorRect = null
+var fp_out := false            # dancando: a camera sai dos olhos e mostra o proprio boneco de frente
+var wheel: Control = null
 var cross: Control
 var round_list: Array = []
 var winners: Array = []
@@ -273,6 +289,16 @@ func _build_hud() -> void:
 	dot_in.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cross.add_child(dot_in)
 	cross.visible = false
+	# clarao vermelho de quando apanha (so na primeira pessoa)
+	hit_rect = ColorRect.new()
+	hit_rect.color = Color(0.85, 0.08, 0.05, 0.0)
+	hit_rect.size = Vector2(1280.0, 720.0)
+	hit_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hit_rect.visible = false
+	layer.add_child(hit_rect)
+	layer.move_child(hit_rect, 0)
+	wheel = EmoteWheel.new()
+	layer.add_child(wheel)
 	# formulario da tela inicial / sala de espera
 	var center := HORIZONTAL_ALIGNMENT_CENTER
 	setup_root = _group(layer)
@@ -347,15 +373,15 @@ func _keys(mode: String) -> void:
 		"ip":
 			items = [["ENTER", "conecta"], ["ESC", "cancela"]]
 		"luta":
-			items = [["MOUSE", "olha"], ["WASD", "anda"], ["CLIQUE ESQ", "soco"], ["CLIQUE DIR", "parry"], ["SHIFT", "rasteira"], ["ESPACO", "pulo"], ["ESC", "sai"]]
+			items = [["MOUSE", "olha"], ["WASD", "anda"], ["CLIQUE ESQ", "soco"], ["CLIQUE DIR", "parry"], ["SHIFT", "desliza (segura)"], ["ESPACO", "pulo"], ["PULO + CLIQUE", "voadora"], ["B", "emotes"]]
 		"fora":
-			items = [["CLIQUE", "joga um objeto na ilha"], ["F", "acelera"], ["ESC", "sai"]]
+			items = [["CLIQUE", "joga um objeto na ilha"], ["B", "emotes"], ["F", "acelera"], ["ESC", "sai"]]
 		"fora_net":
-			items = [["CLIQUE", "joga um objeto na ilha"], ["ESC", "sai da sala"]]
+			items = [["CLIQUE", "joga um objeto na ilha"], ["B", "emotes"], ["ESC", "sai da sala"]]
 		"espera":
-			items = [["", "Aguardando sua vez."], ["F", "acelera os duelos dos outros"], ["ESC", "sai"]]
+			items = [["", "Aguardando sua vez."], ["B", "emotes"], ["F", "acelera os duelos dos outros"], ["ESC", "sai"]]
 		"espera_net":
-			items = [["", "Aguardando sua vez."], ["ESC", "sai da sala"]]
+			items = [["", "Aguardando sua vez."], ["B", "emotes"], ["ESC", "sai da sala"]]
 		"demo":
 			items = [["", "Demonstracao: so robos."], ["ESC", "sai"]]
 		"assiste":
@@ -552,7 +578,7 @@ func _build_tournament(list: Array, sync: Dictionary) -> void:
 		if peer != 0:
 			peer_slot[peer] = i
 		entrants.append({"name": str(r["name"]), "cfg": cfg, "peer": peer, "human": mine, "alive": true, "crowd": m, "slot": slot,
-			"held": 0, "net_move": Vector2.ZERO, "net_held": 0, "net_yaw": 0.0, "throw_cd": 0.0})
+			"held": 0, "net_move": Vector2.ZERO, "net_held": 0, "net_yaw": 0.0, "throw_cd": 0.0, "emote": "", "emote_t": 0.0})
 	_say("", "")
 	UI.set_stamp(stamp, "")
 	champ_text = ""
@@ -648,7 +674,18 @@ func _apply_duel(a: int, b: int, n: int, count: int) -> void:
 		look_yaw = mine.rotation.y
 		look_pitch = FP_PITCH
 		mine.model.set_first_person(true)
-		fp_eye = mine.position + Vector3.UP * 1.75
+		fp_out = false
+		fp_eye = mine.position
+		fp_h = FP_EYE
+		fp_state = "livre"
+		fp_kick = 0.0
+		fp_last_look = Vector2(look_yaw, look_pitch)
+		if fp_arms != null:
+			fp_arms.queue_free()
+		fp_arms = FpArms.new()
+		cam.add_child(fp_arms)
+		fp_arms.build(entrants[human_i]["cfg"])
+		fp_arms.visible = false
 	entrants[a]["net_yaw"] = PI / 2.0
 	entrants[b]["net_yaw"] = -PI / 2.0
 	ai = {fa: {"cool": 0.6, "parry_in": -1.0, "jump_in": -1.0, "saw": ""}, fb: {"cool": 0.8, "parry_in": -1.0, "jump_in": -1.0, "saw": ""}}
@@ -746,6 +783,8 @@ func _apply_result(win: int, lose: int) -> void:
 	state = RESULT
 	state_t = 0.0
 	_say("%s ELIMINADO" % _short(lose).to_upper(), "Pena acrescida em 30 dias. %s segue no teste." % _short(win), UI.RED)
+	if int(entrants[win]["peer"]) == 0:
+		_apply_emote(win, 0)      # robo que ganha requebra
 	_update_list()
 
 
@@ -815,7 +854,7 @@ func _entrant_cmd(i: int, f, delta: float) -> Dictionary:
 	e["held"] = bits
 	var fresh := bits & ~was
 	return {"move": mv, "punch": (fresh & 1) != 0, "parry": (fresh & 2) != 0, "sweep": (fresh & 4) != 0, "jump": (bits & 8) != 0,
-		"look": yaw}
+		"hold": (bits & 4) != 0, "look": yaw}
 
 
 # Folga de parry pra quem defende de longe: uma fracao do vai-e-volta dele, com teto.
@@ -854,6 +893,11 @@ func _bot_cmd(f, delta: float) -> Dictionary:
 		a["jump_in"] = float(a["jump_in"]) - delta
 		if float(a["jump_in"]) < 0.0:
 			out["jump"] = true
+	# voadora combinada: pulou, e um instante depois chuta no ar
+	if float(a.get("kick_in", -1.0)) >= 0.0:
+		a["kick_in"] = float(a["kick_in"]) - delta
+		if float(a["kick_in"]) < 0.0:
+			out["punch"] = true
 	# anda ate o outro, sem sair da ilha
 	var me := Vector2(f.global_position.x, f.global_position.z)
 	var mv := dir if dist > 1.25 else Vector2(-dir.y, dir.x) * 0.5
@@ -868,6 +912,11 @@ func _bot_cmd(f, delta: float) -> Dictionary:
 			out["punch"] = true
 		elif dist < 3.0 and roll > 0.7 and not near_edge and (me + dir * 4.6).length() < radius - 0.8:
 			out["sweep"] = true
+			out["move"] = dir          # o deslize vai pra onde esta andando: mira no outro
+		elif dist > 2.0 and dist < 3.8 and roll > 0.45 and roll < 0.62 and not near_edge and (me + dir * 4.5).length() < radius - 0.8 and f.is_on_floor():
+			out["jump"] = true
+			out["move"] = dir
+			a["kick_in"] = 0.2
 	return out
 
 
@@ -1023,6 +1072,22 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif key == KEY_F and net_mode == "local" and (state == FIGHT or state == INTRO or state == RESULT):
 			if not _playing():
 				Engine.time_scale = 1.0 if Engine.time_scale > 1.0 else 3.0
+	if event is InputEventKey and not event.echo and event.physical_keycode == KEY_B and not typing_ip:
+		if event.pressed:
+			if human_i >= 0 and state != SETUP:
+				wheel.open()
+		elif wheel.visible:
+			var k: int = wheel.close()
+			if k >= 0:
+				if net_mode == "client":
+					rpc_id(1, "net_emote_req", k)
+				else:
+					_host_emote(human_i, k)
+	if event is InputEventMouseMotion and wheel.visible:
+		wheel.feed(event.relative)
+		return
+	if event is InputEventMouseButton and wheel.visible:
+		return
 	if event is InputEventMouseMotion and fp_on and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		look_yaw = wrapf(look_yaw - event.relative.x * MOUSE_SENS, -PI, PI)
 		look_pitch = clampf(look_pitch - event.relative.y * MOUSE_SENS, -PITCH_MAX, PITCH_MAX)
@@ -1042,6 +1107,7 @@ func _physics_process(delta: float) -> void:
 	if state == SETUP:
 		return
 	_update_thrown(delta)
+	_emote_tick(delta)
 	_animate_crowd(delta)
 	if net_mode == "client":
 		_client_tick(delta)
@@ -1106,7 +1172,7 @@ func _fight(delta: float) -> void:
 		# golpe comecou: avisa os clientes na hora, sem esperar o proximo retrato
 		if f.state != seen.get(k, ""):
 			seen[k] = f.state
-			if f.state == "soco" or f.state == "rasteira" or f.state == "parry":
+			if f.state == "soco" or f.state == "rasteira" or f.state == "parry" or f.state == "voadora":
 				if debug_events:
 					ev_log.append([k, "inicio_" + f.state])
 				if net_mode == "host":
@@ -1143,13 +1209,64 @@ func _fight(delta: float) -> void:
 				_finish(ia, ib)
 
 
+# ---------------------------------------------------------------- emotes
+
+# Host (ou jogo sozinho): o participante i pediu o emote k. Vale pra quem esta na plateia e pra
+# quem esta lutando (parado, no chao); andar, bater ou apanhar cancela.
+func _host_emote(i: int, k: int) -> void:
+	if i < 0 or i >= entrants.size() or EmoteWheel.id_of(k) == "" or state == SETUP:
+		return
+	_apply_emote(i, k)
+	if net_mode == "host":
+		rpc("net_emote", i, k)
+
+
+func _apply_emote(i: int, k: int) -> void:
+	if i < 0 or i >= entrants.size():
+		return
+	var id: String = EmoteWheel.id_of(k)
+	var f = null
+	if i == ia:
+		f = fa
+	elif i == ib:
+		f = fb
+	if f != null and is_instance_valid(f):
+		if f.state != "livre" or f.dead:
+			return
+		f.emote = id
+	entrants[i]["emote"] = id
+	entrants[i]["emote_t"] = EmoteWheel.time_of(k)
+
+
+func _emote_tick(delta: float) -> void:
+	for i in entrants.size():
+		var e = entrants[i]
+		if str(e["emote"]) == "":
+			continue
+		e["emote_t"] = float(e["emote_t"]) - delta
+		var f = null
+		if i == ia:
+			f = fa
+		elif i == ib:
+			f = fb
+		var cut := float(e["emote_t"]) <= 0.0
+		if f != null and is_instance_valid(f) and f.emote == "":
+			cut = true      # o lutador andou, bateu ou apanhou
+		if cut:
+			e["emote"] = ""
+			if f != null and is_instance_valid(f):
+				f.emote = ""
+
+
 func _animate_crowd(delta: float) -> void:
 	for i in entrants.size():
 		var e = entrants[i]
 		var m = e["crowd"]
 		if not m.visible:
 			continue
-		if state == CHAMP:
+		if str(e["emote"]) != "":
+			m.animate(delta, str(e["emote"]))
+		elif state == CHAMP:
 			m.animate(delta, "torcida" if e["alive"] else "triste")
 		elif not e["alive"]:
 			m.animate(delta, "triste")
@@ -1197,8 +1314,11 @@ func _process(delta: float) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if fp_on else Input.MOUSE_MODE_VISIBLE
 		cam.fov = FP_FOV if fp_on else OVER_FOV
 		cross.visible = fp_on
+		if fp_arms != null:
+			fp_arms.visible = fp_on
 		if not fp_on:
 			cam.position = Vector3(0.0, 6.4, 9.6)
+			hit_rect.visible = false
 	if fp_on:
 		_first_person(mine, delta)
 		return
@@ -1212,34 +1332,102 @@ func _process(delta: float) -> void:
 	cam.look_at(mid * 0.75 + Vector3(0.0, 0.9, 0.0), Vector3.UP)
 
 
-# Camera nos olhos do proprio boneco. Ela acompanha a cabeca do modelo (entao desce junto
-# quando ele cai ou leva rasteira) e inclina um pouco quando ele esta tonto ou no chao.
+# Camera da primeira pessoa. Nao segue a animacao do boneco (isso deixava a tela torta): a
+# altura dos olhos e uma por estado (em pe, deslizando, no chao), com passagem suave; por cima
+# vao um balanco de passo pequeno, o afundo de quando aterrissa, o tranco de quando apanha e o
+# campo de visao que abre com a velocidade. Os bracos e pernas da tela sao os de fparms.gd.
 func _first_person(mine, delta: float) -> void:
+	var yaw := look_yaw if test_keys == null else float(test_keys[2])
 	if mine.puppet:
 		# no cliente o corpo vira junto com o mouse na hora, sem esperar o host
-		mine.rotation.y = look_yaw if test_keys == null else float(test_keys[2])
-	var head: Node3D = mine.model.head
-	var look_now := look_yaw if test_keys == null else float(test_keys[2])
-	var ahead := Vector3(sin(look_now), 0.0, cos(look_now)) * FP_AHEAD
-	var eye := head.global_position + ahead - Vector3.UP * FP_DROP
-	eye.y = maxf(eye.y, 0.3)
-	fp_eye = fp_eye.lerp(eye, clampf(delta * 22.0, 0.0, 1.0))
-	if fp_eye.distance_to(eye) > 2.0:
-		fp_eye = eye
-	var roll := 0.0
-	if mine.state == "atordoado":
-		roll = sin(Time.get_ticks_msec() * 0.012) * 0.07
-	elif mine.state == "caido" or mine.state == "ko":
+		mine.rotation.y = yaw
+	var st_name: String = mine.state
+	var on_floor: bool = mine.net_floor if mine.puppet else mine.is_on_floor()
+	var speed: float = mine.net_speed if mine.puppet else Vector2(mine.velocity.x, mine.velocity.z).length()
+	# altura dos olhos
+	var h := FP_EYE
+	match st_name:
+		"rasteira":
+			h = 0.72
+		"pouso":
+			h = 1.05
+		"levanta":
+			h = 1.35
+		"voadora":
+			h = 1.45
+		"parry":
+			h = FP_EYE - 0.05
+		"caido", "ko":
+			h = 0.42
+	fp_h = lerpf(fp_h, h, 1.0 - exp(-delta * (9.0 if h > fp_h else 15.0)))
+	# aterrissou: afunda um tico e volta
+	if on_floor and not fp_was_floor and st_name == "livre":
+		fp_dip = 0.11
+	fp_was_floor = on_floor
+	fp_dip = lerpf(fp_dip, 0.0, 1.0 - exp(-delta * 9.0))
+	# passo
+	if st_name == "livre" and on_floor and speed > 0.6:
+		fp_step += delta * (5.0 + speed * 1.3)
+	var bob := absf(sin(fp_step)) * 0.022 if (st_name == "livre" and on_floor and speed > 0.6) else 0.0
+	fp_bob = lerpf(fp_bob, bob, 1.0 - exp(-delta * 12.0))
+	# apanhou: tranco pra cima e pro lado, que morre rapido
+	if st_name != fp_state:
+		if st_name == "atordoado" or st_name == "caido":
+			fp_kick = 1.0
+			fp_kick_side = -1.0 if randf() < 0.5 else 1.0
+			hit_flash = 1.0
+		fp_state = st_name
+	if mine.blocked_t < 0.03:
+		fp_kick = maxf(fp_kick, 0.35)
+	fp_kick = lerpf(fp_kick, 0.0, 1.0 - exp(-delta * 7.0))
+	var base: Vector3 = mine.global_position
+	fp_eye = fp_eye.lerp(base, 1.0 - exp(-delta * 45.0))
+	if fp_eye.distance_to(base) > 2.0:
+		fp_eye = base
+	var look := Vector3(sin(yaw), 0.0, cos(yaw))
+	var eye := fp_eye + Vector3.UP * (fp_h + fp_bob - fp_dip) + look * FP_AHEAD
+	eye.y = maxf(eye.y, fp_eye.y + 0.3)
+	# inclinacao: de lado quando anda de lado (pouco), deitado no deslize, tonto quando apanha
+	var side := 0.0
+	if not mine.puppet:
+		side = Vector3(mine.velocity.x, 0.0, mine.velocity.z).dot(Vector3(-look.z, 0.0, look.x)) / 5.6
+	var roll := clampf(side, -1.0, 1.0) * 0.022
+	if st_name == "atordoado":
+		roll += sin(Time.get_ticks_msec() * 0.012) * 0.05
+	elif st_name == "caido" or st_name == "ko":
 		roll = 0.3
-	elif mine.state == "rasteira":
-		roll = -0.12
-	fp_roll = lerpf(fp_roll, roll, clampf(delta * 10.0, 0.0, 1.0))
-	var yaw := look_yaw if test_keys == null else float(test_keys[2])
-	# deslizando o campo de visao abre (sensacao de velocidade) e volta quando levanta
-	var want_fov := FP_FOV + (14.0 if mine.state == "rasteira" else 0.0)
-	cam.fov = lerpf(cam.fov, want_fov, clampf(delta * 9.0, 0.0, 1.0))
-	cam.position = fp_eye
-	cam.rotation = Vector3(look_pitch, yaw + PI, fp_roll)
+	elif st_name == "rasteira":
+		roll = -0.07
+	roll += fp_kick * 0.1 * fp_kick_side
+	fp_roll = lerpf(fp_roll, roll, 1.0 - exp(-delta * 10.0))
+	# dancando: a camera sai dos olhos e mostra o proprio boneco de frente
+	var out_now: bool = mine.emote != "" and mine.state == "livre"
+	if out_now != fp_out:
+		fp_out = out_now
+		mine.model.set_first_person(not out_now)
+		cross.visible = not out_now
+	if fp_arms != null:
+		fp_arms.visible = not fp_out
+	if fp_out:
+		# de tres quartos: o quadril indo pra frente nao aparece visto bem de frente
+		var fwd := Vector3(sin(yaw + 0.95), 0.0, cos(yaw + 0.95))
+		var spot: Vector3 = mine.global_position + fwd * 2.7 + Vector3.UP * 1.3
+		cam.fov = lerpf(cam.fov, 60.0, clampf(delta * 9.0, 0.0, 1.0))
+		cam.position = cam.position.lerp(spot, clampf(delta * 9.0, 0.0, 1.0))
+		cam.look_at(mine.global_position + Vector3.UP * 0.9, Vector3.UP)
+		return
+	# campo de visao: abre conforme passa da velocidade de corrida (deslize, voadora, embalo)
+	var want_fov := FP_FOV + clampf((speed - 5.8) * 2.6, 0.0, 16.0)
+	cam.fov = lerpf(cam.fov, want_fov, 1.0 - exp(-delta * 7.0))
+	cam.position = eye
+	cam.rotation = Vector3(look_pitch + fp_kick * 0.09, yaw + PI, fp_roll)
+	if fp_arms != null:
+		var dl := Vector2(wrapf(yaw - fp_last_look.x, -PI, PI), look_pitch - fp_last_look.y)
+		fp_last_look = Vector2(yaw, look_pitch)
+		fp_arms.update(delta, mine, speed, on_floor, dl)
+	hit_flash = maxf(0.0, hit_flash - delta * 2.6)
+	hit_rect.color.a = hit_flash * 0.3
+	hit_rect.visible = hit_flash > 0.01
 
 
 # ---------------------------------------------------------------- rede: sala
@@ -1507,6 +1695,8 @@ func _client_event(what: String, a: Array) -> void:
 				f.net_act(STATES[int(a[1])])
 		"throw":
 			_throw(a[0], a[1], int(a[2]))
+		"emote":
+			_apply_emote(int(a[0]), int(a[1]))
 
 
 # O cliente manda o que esta apertado e pra onde olha; o host guarda e usa no proximo passo.
@@ -1525,6 +1715,18 @@ func _host_cmd(id: int, mv: Vector2, bits: int, yaw: float) -> void:
 		entrants[k]["net_move"] = mv.limit_length(1.0)
 		entrants[k]["net_held"] = bits & 15
 		entrants[k]["net_yaw"] = wrapf(yaw, -PI, PI)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_emote_req(k: int) -> void:
+	if net_mode == "host" and peer_slot.has(multiplayer.get_remote_sender_id()):
+		_lagged(_host_emote.bind(int(peer_slot[multiplayer.get_remote_sender_id()]), k))
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_emote(i: int, k: int) -> void:
+	if net_mode == "client":
+		_lagged(_client_event.bind("emote", [i, k]))
 
 
 @rpc("any_peer", "call_remote", "reliable")

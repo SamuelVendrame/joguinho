@@ -13,7 +13,19 @@ const Estilo = preload("res://estilo.gd")
 const SPEED := 5.2
 const PROP_SPEED := 2.8        # disfarcado anda devagar
 const PANIC_SPEED := 6.3       # depois de apanhar: corre mais que o auditor por um tempo
-const ACCEL := 40.0
+const ACCEL := 55.0
+const OVER_FRICTION := 7.0     # acima da velocidade de corrida o chao freia devagar: o embalo dura
+const AIR_ACCEL := 11.0        # no ar quase nao muda de rumo
+# Deslize (igual ao do duelo): segura a tecla correndo, vai pro chao com pouco atrito levando o
+# embalo; soltar levanta, pular leva a velocidade junto. So a pe (item nao desliza).
+const SLIDE_SPEED := 8.5
+const SLIDE_BOOST := 2.5
+const SLIDE_MAX := 11.0
+const SLIDE_FRICTION := 6.0
+const SLIDE_STOP := 2.6
+const SLIDE_MIN := 0.4
+const SLIDE_TIME := 1.6
+const SLIDE_CD := 1.0
 const GRAV := 24.0
 const JUMP := 7.0
 const PROP_JUMP := 4.0
@@ -32,7 +44,7 @@ const L_WORLD := 1
 const L_PROPS := 2
 const L_CHARS := 4
 
-var cmd := {"move": Vector2.ZERO, "jump": false, "punch": false, "use": false, "whistle": false, "aim": Vector3.ZERO}
+var cmd := {"move": Vector2.ZERO, "jump": false, "punch": false, "use": false, "whistle": false, "aim": Vector3.ZERO, "slide": false}
 var role := "escondido"
 var nome := ""
 var human := false
@@ -42,7 +54,10 @@ var prop_model: Node3D = null
 var shape: CapsuleShape3D
 var col_node: CollisionShape3D
 var hp := HUNTER_HP
-var state := "livre"           # livre, soco, ko
+var state := "livre"           # livre, soco, desliza, ko
+var slide_cd := 0.0
+var slide_was := false
+var was_air := false
 var st := 0.0
 var facing := Vector3(0.0, 0.0, -1.0)
 var frozen := false
@@ -58,6 +73,8 @@ var immune := 0.0
 var punch_done := false
 var hop_phase := 0.0
 var clock := 0.0
+var emote := ""                # emote tocando (estado do boneco); andar, bater ou se disfarcar cancela
+var emote_t := 0.0
 var pose := ""                 # pose forcada no fim ("torcida", "triste")
 var events: Array = []         # "soco", "usar", "apito": a partida le e limpa
 # marionete (cliente da rede): nao simula, so persegue o ultimo retrato que o host mandou
@@ -187,13 +204,23 @@ func step(delta: float) -> void:
 	reveal_t = maxf(0.0, reveal_t - delta)
 	panic_t = maxf(0.0, panic_t - delta)
 	immune = maxf(0.0, immune - delta)
+	slide_cd = maxf(0.0, slide_cd - delta)
 	var floor_now := is_on_floor()
+	var slide_hold: bool = cmd.get("slide", false)
+	var slide_edge := slide_hold and not slide_was
+	slide_was = slide_hold
+	var landed := was_air and floor_now
+	was_air = not floor_now
 	var mv: Vector2 = cmd["move"]
 	var want := Vector3(mv.x, 0.0, mv.y)
 	if want.length() > 1.0:
 		want = want.normalized()
 	if frozen:
 		want = Vector3.ZERO
+	if emote != "":
+		emote_t -= delta
+		if emote_t <= 0.0 or dead or disguise != "" or state != "livre" or want.length() > 0.1 or cmd["jump"] or cmd["punch"] or cmd["use"]:
+			emote = ""
 	var hv := Vector3(velocity.x, 0.0, velocity.z)
 	match state:
 		"livre":
@@ -203,10 +230,25 @@ func step(delta: float) -> void:
 					sp = PANIC_SPEED
 				elif disguise != "":
 					sp = PROP_SPEED
-			hv = hv.move_toward(want * sp, ACCEL * delta)
+			if not floor_now and disguise == "":
+				var air := hv + want * AIR_ACCEL * delta
+				if air.length() <= maxf(hv.length(), sp):
+					hv = air
+			elif disguise == "" and hv.length() > sp + 0.3 and hv.dot(want) > 0.0:
+				# vindo embalado de um deslize ou pulo: nao trava, vai freando
+				var keep := hv.length() - OVER_FRICTION * delta
+				hv = (hv.normalized() + want * 2.5 * delta).normalized() * maxf(sp, keep)
+			else:
+				hv = hv.move_toward(want * sp, ACCEL * delta)
 			if want.length() > 0.1:
 				facing = want.normalized()
-			if not frozen:
+			if not frozen and disguise == "" and floor_now and not dead and (slide_edge or (slide_hold and landed)) and (slide_cd <= 0.0 or landed) and hv.length() > sp * 0.5:
+				state = "desliza"
+				st = 0.0
+				slide_cd = SLIDE_CD
+				facing = hv.normalized()
+				hv = facing * minf(SLIDE_MAX, maxf(SLIDE_SPEED, hv.length() + SLIDE_BOOST))
+			elif not frozen:
 				if floor_now and cmd["jump"]:
 					velocity.y = PROP_JUMP if disguise != "" else JUMP
 				if role == "cacador":
@@ -223,6 +265,25 @@ func step(delta: float) -> void:
 							facing = aim.normalized()
 				elif cmd["use"]:
 					events.append("usar")
+		"desliza":
+			if floor_now:
+				hv = hv.move_toward(Vector3.ZERO, SLIDE_FRICTION * delta)
+			# curva um pouco pro lado que esta apertando
+			if want.length() > 0.1 and hv.length() > 0.5:
+				var cur_a := atan2(hv.x, hv.z)
+				var diff := wrapf(atan2(want.x, want.z) - cur_a, -PI, PI)
+				if absf(diff) < 1.4:
+					var na := cur_a + clampf(diff, -1.7 * delta, 1.7 * delta)
+					hv = Vector3(sin(na), 0.0, cos(na)) * hv.length()
+			if hv.length() > 0.5:
+				facing = hv.normalized()
+			if floor_now and cmd["jump"] and st > 0.12:
+				velocity.y = JUMP
+				state = "livre"
+				st = 0.0
+			elif st >= SLIDE_TIME or (st > 0.15 and hv.length() < SLIDE_STOP) or (st >= SLIDE_MIN and not slide_hold) or dead or disguise != "":
+				state = "livre"
+				st = 0.0
 		"soco":
 			hv = hv.move_toward(facing * (1.2 if st < PUNCH_WINDUP else 0.0), ACCEL * delta)
 			if st >= PUNCH_WINDUP and not punch_done:
@@ -280,8 +341,12 @@ func _animate(delta: float, floor_now: bool, spd: float) -> void:
 		model.animate(delta, "atordoado")
 	elif state == "soco":
 		model.animate(delta, "soco", 0.2 if st < PUNCH_WINDUP else 0.8)
+	elif state == "desliza":
+		model.animate(delta, "rasteira", maxf(st, 0.001))
 	elif not floor_now:
 		model.animate(delta, "pulo")
+	elif emote != "" and spd < 1.5:
+		model.animate(delta, emote)
 	elif spd > 0.6:
 		model.animate(delta, "andando", 0.0, spd)
 	else:
@@ -351,7 +416,7 @@ func net_apply(flags: int, pos: Vector3, yaw: float, new_st: float, type: String
 	net_pos = pos
 	net_yaw = yaw
 	net_floor = (flags & 64) != 0
-	var names := ["livre", "soco", "ko", "ko"]
+	var names := ["livre", "soco", "ko", "desliza"]
 	var ns: String = names[flags & 3]
 	if ns != state or absf(new_st - st) > 0.25:
 		st = new_st
@@ -403,4 +468,8 @@ func puppet_step(delta: float) -> void:
 		position = position.lerp(net_pos, k)
 		rotation.y = lerp_angle(rotation.y, net_yaw, k)
 	facing = Vector3(sin(rotation.y), 0.0, cos(rotation.y))
+	if emote != "":
+		emote_t -= delta
+		if emote_t <= 0.0 or dead or disguise != "" or state != "livre" or net_speed > 1.5:
+			emote = ""
 	_animate(delta, net_floor, spd)

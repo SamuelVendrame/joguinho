@@ -35,7 +35,8 @@ const FLOAT_FAR := 16.0        # alem disso (m) o texto do acontecimento nao apa
 const CAM_MIN := 2.0           # a camera tenta nao ficar mais perto que isso
 const CAM_HIDE := 1.25         # mais perto que isso, o proprio boneco some pra nao tampar a tela
 const L_CAM := 8               # camada de colisao que so a camera enxerga
-const NET_VERSION := 1         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
+const EmoteWheel = preload("res://emotes.gd")
+const NET_VERSION := 3         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
 const NET_PORT := 24565        # a mesma porta da corrida e das cadeiras (o pessoal ja liberou)
 const MAX_CLIENTS := 15
 const SNAP_EVERY := 2          # um retrato a cada N passos de fisica (60 / 2 = 30 por segundo)
@@ -103,6 +104,7 @@ var debug_lag := 0.0           # teste: atrasa tudo que chega pela rede (s)
 var lag_q: Array = []
 var test_keys = null           # teste: [Vector2 no mundo, bits, yaw] no lugar do teclado
 var typing_ip := false
+var wheel: Control = null
 var my_target := -1            # o que a minha mira marca agora: item = indice; boneco = 1000 + indice; -1 = nada
 var floaters: Array = []
 var rings: Array = []
@@ -833,6 +835,10 @@ func _build_hud() -> void:
 	ip_root.add_child(ip_box)
 
 
+	wheel = EmoteWheel.new()
+	layer.add_child(wheel)
+
+
 # Um no vazio pra esconder varias pecas do kit de uma vez.
 func _group(parent: Node) -> Control:
 	var c := Control.new()
@@ -877,11 +883,11 @@ func _keys(mode: String) -> void:
 		"fim_client":
 			items = [["", "Aguardando o host voltar pra sala."], ["ESC", "sai da sala"]]
 		"cacador":
-			items = [["WASD", "anda"], ["MOUSE", "olha"], ["CLIQUE ESQ / J", "soco no item marcado"], ["CLIQUE DIR / Q", "apito"], ["ESPACO", "pulo"]]
+			items = [["WASD", "anda"], ["MOUSE", "olha"], ["CLIQUE ESQ / J", "soco no item marcado"], ["CLIQUE DIR / Q", "apito"], ["ESPACO", "pulo"], ["SHIFT", "desliza"], ["B", "emotes"]]
 		"porta":
 			items = [["", "Aguardando a contagem dos itens."], ["ESC", "sai"]]
 		"escondido":
-			items = [["WASD", "anda"], ["MOUSE", "olha"], ["E / CLIQUE ESQ", "vira o item marcado"], ["ESPACO", "pulinho"], ["", "Parado = igual a um item"]]
+			items = [["WASD", "anda"], ["MOUSE", "olha"], ["E / CLIQUE ESQ", "vira o item marcado"], ["ESPACO", "pulinho"], ["SHIFT", "desliza (a pe)"], ["B", "emotes (a pe)"]]
 		"fora":
 			items = [["", "Voce saiu da rodada."], ["CLIQUE", "troca quem voce assiste"], ["MOUSE", "olha"], ["ESC", "sai"]]
 		"robos":
@@ -1222,8 +1228,23 @@ func _emit(kind: String, a: Dictionary) -> void:
 		rpc("net_fx", kind, a)
 
 
+# Host (ou jogo sozinho): o boneco i pediu o emote k. So vale a pe (disfarcado de item nao danca).
+func _host_emote(i: int, k: int) -> void:
+	if i < 0 or i >= chars.size() or EmoteWheel.id_of(k) == "" or state == SETUP:
+		return
+	var c = chars[i]
+	if c.dead or c.disguise != "" or c.state != "livre":
+		return
+	_emit("emote", {"i": i, "k": k})
+
+
 func _apply_fx(kind: String, a: Dictionary) -> void:
 	match kind:
+		"emote":
+			var ei := int(a.get("i", -1))
+			if ei >= 0 and ei < chars.size():
+				chars[ei].emote = EmoteWheel.id_of(int(a.get("k", -1)))
+				chars[ei].emote_t = EmoteWheel.time_of(int(a.get("k", -1)))
 		"caca":
 			_fx_caca()
 		"apito":
@@ -1318,7 +1339,7 @@ func _cam_forward() -> Vector3:
 
 
 # O que esta apertado agora: [direcao no mundo, bits, giro da camera, alvo marcado na tela].
-# bits: 1 soco, 2 usar (disfarce), 4 apito, 8 pulo. E isso que o cliente manda pro host;
+# bits: 1 soco, 2 usar (disfarce), 4 apito, 8 pulo, 16 deslize. E isso que o cliente manda pro host;
 # quem transforma "apertado" em "acabou de apertar" e quem confere distancia e mira e o host.
 func _read_keys() -> Array:
 	if test_keys != null:
@@ -1350,6 +1371,8 @@ func _read_keys() -> Array:
 		bits |= 4
 	if Input.is_physical_key_pressed(KEY_SPACE):
 		bits |= 8
+	if Input.is_physical_key_pressed(KEY_SHIFT) or Input.is_physical_key_pressed(KEY_L):
+		bits |= 16
 	return [Vector2(w.x, w.z), bits, cam_yaw, my_target]
 
 
@@ -1369,6 +1392,7 @@ func _cmd_from(c, k: Array) -> Dictionary:
 	out["use"] = (fresh & 2) != 0
 	out["whistle"] = (fresh & 4) != 0
 	out["jump"] = (bits & 8) != 0
+	out["slide"] = (bits & 16) != 0
 	return out
 
 
@@ -2120,6 +2144,21 @@ func _update_fx(delta: float) -> void:
 # ---------------------------------------------------------------- laco
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and not event.echo and event.physical_keycode == KEY_B and not typing_ip:
+		if event.pressed:
+			if me != null and not me.dead and state != SETUP:
+				wheel.open()
+		elif wheel.visible:
+			var pick: int = wheel.close()
+			if pick >= 0 and me != null:
+				if net_mode == "client":
+					rpc_id(1, "net_emote_req", pick)
+				else:
+					_host_emote(chars.find(me), pick)
+	if wheel.visible and (event is InputEventMouseMotion or event is InputEventMouseButton):
+		if event is InputEventMouseMotion:
+			wheel.feed(event.relative)
+		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		cam_yaw -= event.relative.x * 0.0032
 		cam_pitch = clampf(cam_pitch + event.relative.y * 0.0026, -0.3, 1.25)
@@ -2640,6 +2679,12 @@ func _client_fx(kind: String, a: Dictionary) -> void:
 	_apply_fx(kind, a)
 
 
+@rpc("any_peer", "call_remote", "reliable")
+func net_emote_req(k: int) -> void:
+	if net_mode == "host" and peer_slot.has(multiplayer.get_remote_sender_id()):
+		_lagged(_host_emote.bind(int(peer_slot[multiplayer.get_remote_sender_id()]), k))
+
+
 # O cliente manda o que esta apertado, o giro da camera e o alvo marcado; o host guarda e usa no proximo passo.
 @rpc("any_peer", "call_remote", "unreliable_ordered")
 func net_cmd(mv: Vector2, bits: int, yaw: float, tgt: int) -> void:
@@ -2655,7 +2700,7 @@ func _host_cmd(id: int, mv: Vector2, bits: int, yaw: float, tgt: int) -> void:
 	if k < chars.size() and is_finite(yaw) and mv.is_finite():
 		var io: Dictionary = inputs[chars[k]]
 		io["move"] = mv.limit_length(1.0)
-		io["bits"] = bits & 15
+		io["bits"] = bits & 31
 		io["yaw"] = yaw
 		io["net_tgt"] = tgt
 
@@ -2694,7 +2739,7 @@ func _encode() -> PackedByteArray:
 			f |= 16
 		if c.at_rest():
 			f |= 8
-		f |= 2 if c.state == "ko" else (1 if c.state == "soco" else 0)
+		f |= 2 if c.state == "ko" else (1 if c.state == "soco" else (3 if c.state == "desliza" else 0))
 		b[o] = f
 		b.encode_s16(o + 1, clampi(roundi(c.position.x * 100.0), -32000, 32000))
 		b.encode_s16(o + 3, clampi(roundi(c.position.y * 100.0), -32000, 32000))

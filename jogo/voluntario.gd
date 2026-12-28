@@ -12,7 +12,7 @@ const SEAM := Color(0.812, 0.298, 0.047)
 const INK := Color(0.082, 0.09, 0.11)
 const HIP_Y := 0.87
 const POSE_KEYS := ["pivot_x", "pivot_y", "pivot_z", "body_x", "body_y", "body_z", "head_x",
-	"leg0_x", "leg1_x", "knee0", "knee1", "arm0_x", "arm1_x", "arm0_z", "arm1_z", "elb0", "elb1"]
+	"sway", "splay", "leg0_x", "leg1_x", "knee0", "knee1", "arm0_x", "arm1_x", "arm0_z", "arm1_z", "elb0", "elb1"]
 
 var pivot: Node3D
 var hips: Node3D
@@ -299,7 +299,7 @@ func _rest() -> void:
 	tgt["elb1"] = -0.22
 
 
-# state: parado, andando, soco, parry, rasteira, atordoado, caido, pulo, torcida, arremesso, triste
+# state: parado, andando, soco, parry, rasteira, atordoado, caido, pulo, torcida, arremesso, triste, danca, aceno
 # p: progresso do golpe (0..1). speed: velocidade no chao (m/s), so pro passo.
 func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) -> void:
 	clock += delta
@@ -357,22 +357,78 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 			tgt["head_x"] = 0.15
 			tgt["pivot_y"] = -0.05
 		"rasteira":
-			tgt["pivot_x"] = -1.15
-			tgt["pivot_z"] = 0.55
-			tgt["leg1_x"] = -0.42
-			tgt["leg0_x"] = 0.1
-			tgt["knee0"] = 0.9
-			tgt["arm0_x"] = 0.6
-			tgt["arm1_x"] = 0.6
-			tgt["elb0"] = -0.3
-			tgt["elb1"] = -0.3
+			# deslize de beisebol: corpo deitado pra tras quase no chao, uma perna esticada na frente,
+			# a outra dobrada por baixo, uma mao arrastando atras e a outra no ar. p = tempo deslizando.
+			var settle := 1.0 if p <= 0.0 else clampf(p * 6.0, 0.0, 1.0)      # sem tempo informado: ja no chao
+			var rattle := sin(clock * 31.0) * 0.012
+			tgt["pivot_x"] = -1.25 * settle
+			tgt["pivot_z"] = 0.5 * settle
+			tgt["pivot_y"] = -0.15 * settle + rattle
+			tgt["body_x"] = 0.5
+			tgt["head_x"] = 0.45
+			tgt["leg1_x"] = -0.2
+			tgt["knee1"] = 0.05
+			tgt["leg0_x"] = -0.95
+			tgt["knee0"] = 1.9
+			tgt["splay"] = 0.1
+			tgt["arm0_x"] = 1.0
+			tgt["arm0_z"] = -0.45
+			tgt["elb0"] = -0.25
+			tgt["arm1_x"] = -0.7
+			tgt["arm1_z"] = 0.75
+			tgt["elb1"] = -0.9
+		"voadora":
+			# pe na frente, a outra perna recolhida, corpo inclinado pra tras, bracos abertos pra tras
+			tgt["pivot_x"] = -0.55
+			tgt["pivot_y"] = 0.12
+			tgt["body_x"] = 0.25
+			tgt["head_x"] = 0.3
+			tgt["leg1_x"] = -1.5
+			tgt["knee1"] = 0.05
+			tgt["leg0_x"] = -0.75
+			tgt["knee0"] = 1.9
+			tgt["arm0_x"] = 0.7
+			tgt["arm1_x"] = 0.5
+			tgt["arm0_z"] = -0.8
+			tgt["arm1_z"] = 0.8
+			tgt["elb0"] = -0.5
+			tgt["elb1"] = -0.5
+		"pouso":
+			# aterrissou: agachado fundo, uma mao no chao
+			tgt["pivot_y"] = -0.3
+			tgt["leg0_x"] = -1.0
+			tgt["leg1_x"] = -0.55
+			tgt["knee0"] = 1.9
+			tgt["knee1"] = 1.5
+			tgt["body_x"] = 0.45
+			tgt["head_x"] = -0.3
+			tgt["arm0_x"] = -0.5
+			tgt["elb0"] = -0.2
+			tgt["arm1_z"] = 0.6
 		"atordoado":
 			shocked = true
-			tgt["body_x"] = -0.3 + sin(clock * 9.0) * 0.06
-			tgt["body_z"] = sin(clock * 7.0) * 0.12
-			tgt["head_x"] = -0.3
-			tgt["arm0_z"] = -0.9
-			tgt["arm1_z"] = 0.9
+			if p < 0.14 and p >= 0.0001:
+				# o tranco da pancada: tronco e cabeca vao pra tras de uma vez, bracos abrem
+				tgt["body_x"] = -0.6
+				tgt["head_x"] = -0.55
+				tgt["arm0_x"] = -0.9
+				tgt["arm1_x"] = -0.9
+				tgt["arm0_z"] = -1.1
+				tgt["arm1_z"] = 1.1
+				tgt["leg0_x"] = -0.35
+				tgt["knee1"] = 0.4
+			else:
+				tgt["body_x"] = -0.22 + sin(clock * 9.0) * 0.07
+				tgt["body_z"] = sin(clock * 7.0) * 0.14
+				tgt["head_x"] = -0.2 + sin(clock * 11.0) * 0.1
+				tgt["arm0_z"] = -0.7
+				tgt["arm1_z"] = 0.7
+				tgt["elb0"] = -0.5
+				tgt["elb1"] = -0.5
+				tgt["knee0"] = 0.3
+				tgt["knee1"] = 0.3
+				tgt["leg0_x"] = -0.15
+				tgt["leg1_x"] = -0.15
 		"caido":
 			shocked = true
 			tgt["pivot_x"] = -PI / 2.0
@@ -402,6 +458,38 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 		"triste":
 			tgt["head_x"] = 0.5
 			tgt["body_x"] = 0.22
+		"danca":
+			# requebra (estudado quadro a quadro): o quadril faz um circulo - vai pra frente, pro lado,
+			# volta, pro outro lado - com um estalo na ida. O tronco quase nao sai do lugar, os bracos
+			# ficam soltos pra baixo chacoalhando de leve, a cabeca balanca pouco. Ciclo de ~0,7 s.
+			var beat := clock * 9.0
+			var raw := sin(beat)
+			var th := signf(raw) * pow(absf(raw), 0.65)         # frente / tras
+			var sd := cos(beat)                                 # lado
+			var jig := sin(beat * 2.0 + 0.7)                    # chacoalho dos bracos e do quique
+			var bend := 0.5 - th * 0.14
+			tgt["pivot_z"] = th * 0.12
+			tgt["sway"] = sd * 0.06
+			tgt["pivot_y"] = -0.05 + jig * 0.012
+			tgt["splay"] = 0.12
+			tgt["leg0_x"] = -bend * 0.5 + th * 0.16
+			tgt["leg1_x"] = -bend * 0.5 + th * 0.16
+			tgt["knee0"] = bend
+			tgt["knee1"] = bend
+			tgt["body_x"] = -th * 0.2 - 0.03
+			tgt["body_z"] = -sd * 0.13
+			tgt["body_y"] = sd * 0.06
+			tgt["head_x"] = th * 0.14
+			tgt["arm0_x"] = th * 0.2 + 0.03 + jig * 0.07
+			tgt["arm1_x"] = th * 0.2 + 0.03 - jig * 0.07
+			tgt["arm0_z"] = -0.14 - maxf(0.0, jig) * 0.12 + sd * 0.08
+			tgt["arm1_z"] = 0.14 + maxf(0.0, -jig) * 0.12 + sd * 0.08
+			tgt["elb0"] = -0.16 - maxf(0.0, jig) * 0.14
+			tgt["elb1"] = -0.16 - maxf(0.0, -jig) * 0.14
+		"aceno":
+			tgt["arm1_z"] = 2.5 + sin(clock * 11.0) * 0.32
+			tgt["elb1"] = -0.45
+			tgt["body_z"] = -0.06
 	if guard and (state == "parado" or state == "andando" or state == "pulo"):
 		# guarda de luta: punhos na altura do queixo, balancando de leve
 		var sway := sin(clock * 2.6) * 0.05
@@ -418,7 +506,7 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 			tgt["knee0"] = 0.2
 			tgt["knee1"] = 0.25
 			tgt["pivot_y"] = -0.02 + sin(clock * 2.6) * 0.008
-	var k := clampf(delta * (26.0 if (state == "soco" or state == "parry") else 18.0), 0.0, 1.0)
+	var k := clampf(delta * (28.0 if (state == "soco" or state == "parry" or state == "voadora" or (state == "atordoado" and p < 0.14)) else 18.0), 0.0, 1.0)
 	for key in POSE_KEYS:
 		cur[key] = lerpf(cur[key], tgt[key], k)
 	_apply()
@@ -433,11 +521,12 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 
 func _apply() -> void:
 	pivot.rotation.x = cur["pivot_x"]
-	pivot.position = Vector3(0.0, cur["pivot_y"], cur["pivot_z"])
+	pivot.position = Vector3(cur["sway"], cur["pivot_y"], cur["pivot_z"])
+	hips.rotation.z = cur["sway"] * 1.6
 	body.rotation = Vector3(cur["body_x"], cur["body_y"], cur["body_z"])
 	head.rotation.x = cur["head_x"]
-	legs[0].rotation.x = cur["leg0_x"]
-	legs[1].rotation.x = cur["leg1_x"]
+	legs[0].rotation = Vector3(cur["leg0_x"], 0.0, -cur["splay"])
+	legs[1].rotation = Vector3(cur["leg1_x"], 0.0, cur["splay"])
 	knees[0].rotation.x = cur["knee0"]
 	knees[1].rotation.x = cur["knee1"]
 	arms[0].rotation = Vector3(cur["arm0_x"], 0.0, cur["arm0_z"])
@@ -446,19 +535,12 @@ func _apply() -> void:
 	elbows[1].rotation.x = cur["elb1"]
 
 
-# Primeira pessoa: do boneco de quem esta jogando so os bracos aparecem. Cabeca, tronco e pernas
-# deixam de ser desenhados (nada do proprio corpo entra na frente da camera), mas continuam
-# fazendo sombra no chao.
+# Primeira pessoa: o boneco de quem esta jogando deixa de ser desenhado inteiro (os bracos e as
+# pernas que aparecem na tela sao os da camera, em fparms.gd), mas continua fazendo sombra.
 func set_first_person(on: bool) -> void:
 	fp = on
-	if head != null:
-		_ghost(head, on)
-	for l in legs:
-		_ghost(l, on)
-	if body != null:
-		for c in body.get_children():
-			if c != head and not arms.has(c):
-				_ghost(c, on)
+	if pivot != null:
+		_ghost(pivot, on)
 
 
 func _ghost(n: Node, on: bool) -> void:
