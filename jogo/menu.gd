@@ -220,11 +220,21 @@ func _build_main() -> void:
 	first_focus["main"] = _button(box, "JOGAR LOCAL", on_local, true)
 	_button(box, "HOSPEDAR", on_host, true)
 	_button(box, "ENTRAR", on_join, true)
-	custom_btn = _button(box, "PERSONALIZAR", on_customize, true)
-	# CONTROLES e TELA CHEIA dividem a mesma linha, pra caber tudo em 720p
+	# minigames de treino (cada um e uma cena separada, contra robos); so aparece o que existe
+	var modes := HBoxContainer.new()
+	modes.add_theme_constant_override("separation", 8)
+	box.add_child(modes)
+	for m in [["DUELO", "res://duelo.tscn"], ["CADEIRAS", "res://cadeiras.tscn"], ["PROP HUNT", "res://prophunt.tscn"]]:
+		var path: String = m[1]
+		if ResourceLoader.exists(path):
+			var mb := _button(modes, str(m[0]), on_mode.bind(path), true)
+			mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# PERSONALIZAR, CONTROLES e TELA CHEIA dividem a mesma linha, pra caber tudo em 720p
 	var opts := HBoxContainer.new()
 	opts.add_theme_constant_override("separation", 8)
 	box.add_child(opts)
+	custom_btn = _button(opts, "PERSONALIZAR", on_customize, true)
+	custom_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var ctl := _button(opts, "CONTROLES", on_controls, true)
 	ctl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var fs := _button(opts, "", on_fullscreen, true)
@@ -475,7 +485,7 @@ func _refresh() -> void:
 			version_lbl.text = "versao %d" % m.game_version
 			var has_custom := ResourceLoader.exists("res://inventory_ui.gd")
 			custom_btn.disabled = not has_custom
-			custom_btn.text = "PERSONALIZAR" if has_custom else "PERSONALIZAR  (em breve)"
+			custom_btn.text = "PERSONALIZAR" if has_custom else "PERSONALIZAR (breve)"
 		"local":
 			_set_list(local_list, _players_text())
 			local_start.disabled = m.players.is_empty()
@@ -633,6 +643,11 @@ func on_connect() -> void:
 		show_screen("client")
 	else:
 		join_error.text = m.status
+
+
+# Duelo: campeonato de treino contra robos, numa cena separada (duelo.gd). Sem rede por enquanto.
+func on_mode(path: String) -> void:
+	get_tree().change_scene_to_file(path)
 
 
 func on_customize() -> void:
