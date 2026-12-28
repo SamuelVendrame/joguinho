@@ -31,12 +31,12 @@ const CHAIR_SPEED := 2.0       # velocidade das cadeiras na 1a rodada (m/s)
 const CHAIR_SPEED_UP := 0.3    # quanto aumenta por rodada
 const CHAIR_SPEED_MAX := 5.2
 const CHAIR_R := 0.55          # raio da cadeira pra batida entre elas
-const SIT_DIST := 0.85         # encostou a menos disso de uma cadeira livre: senta
+const SIT_DIST := 1.2          # perto assim de uma cadeira livre e apertando E: senta
 const ZAP_DIST := 0.8          # encostou a menos disso de uma travada: leva choque
 const THROW_CD := 2.0
 const WALL_SEGS := 48
 const RATE := 22050
-const NET_VERSION := 1         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
+const NET_VERSION := 2         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
 const NET_PORT := 24565        # a mesma porta da corrida (o pessoal ja liberou)
 const MAX_CLIENTS := 15
 const SNAP_EVERY := 2          # um retrato a cada N passos de fisica (60 / 2 = 30 por segundo)
@@ -475,7 +475,7 @@ func _build_hud() -> void:
 	UI.hazard(setup_root, Vector2(232.0, 98.0), Vector2(816.0, 10.0))
 	UI.text(setup_root, "PROPOSTA 0611  -  EM HOMOLOGACAO", Vector2(260.0, 122.0), Vector2(760.0, 26.0), 17, UI.MUTED)
 	UI.text(setup_root, "REDUCAO DE QUADRO", Vector2(260.0, 140.0), Vector2(760.0, 64.0), 54, UI.INK)
-	var d := UI.text(setup_root, "Ha sempre uma cadeira a menos que voluntarios. Com musica, as cadeiras ficam travadas (luz vermelha). Quando ela para, sente numa de luz verde e aguente 2 s ate o cinto fechar: antes disso um soco ou uma rasteira te arranca dali. Quem ficar em pe e desligado.",
+	var d := UI.text(setup_root, "Ha sempre uma cadeira a menos que voluntarios. Com musica, as cadeiras ficam travadas (luz vermelha). Quando ela para, chegue numa de luz verde, aperte E e aguente 2 s ate o cinto fechar: antes disso uma rasteira te arranca dali. Quem ficar em pe e desligado.",
 		Vector2(260.0, 206.0), Vector2(760.0, 78.0), 18, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
 	UI.wrap_text(d, Vector2(760.0, 78.0))
 	sizes_root = _group(setup_root)
@@ -544,8 +544,7 @@ func _keys(mode: String) -> void:
 		"ip":
 			items = [["ENTER", "conecta"], ["ESC", "cancela"]]
 		"jogo":
-			items = [["WASD", "anda"], ["CLIQUE ESQ / J", "soco"], ["CLIQUE DIR / K", "parry"], ["SHIFT / L", "rasteira"], ["ESPACO", "pulo"],
-				["", "Encoste numa cadeira verde pra sentar"]]
+			items = [["WASD", "anda"], ["E", "senta na cadeira verde"], ["SHIFT / L", "rasteira"], ["ESPACO", "pulo"]]
 		"fora_local":
 			items = [["CLIQUE", "joga um objeto na sala"], ["F", "acelera"], ["ESC", "sai"]]
 		"fora_net":
@@ -1045,7 +1044,7 @@ func _update_list() -> void:
 
 # ---------------------------------------------------------------- comandos
 
-# O que esta apertado agora: [direcao, bits] (1 soco, 2 parry, 4 rasteira, 8 pulo).
+# O que esta apertado agora: [direcao, bits] (2 sentar, 4 rasteira, 8 pulo). Soco e parry nao existem neste jogo.
 # E isso que o cliente manda pro host; quem transforma "apertado" em "acabou de apertar" e o host.
 func _read_keys() -> Array:
 	if test_keys != null:
@@ -1062,9 +1061,7 @@ func _read_keys() -> Array:
 	if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
 		mv.y += 1.0
 	var bits := 0
-	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_physical_key_pressed(KEY_J):
-		bits |= 1
-	if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_physical_key_pressed(KEY_K):
+	if Input.is_physical_key_pressed(KEY_E):
 		bits |= 2
 	if Input.is_physical_key_pressed(KEY_SHIFT) or Input.is_physical_key_pressed(KEY_L):
 		bits |= 4
@@ -1078,7 +1075,14 @@ func _entrant_cmd(i: int, delta: float) -> Dictionary:
 	var e = entrants[i]
 	var peer := int(e["peer"])
 	if peer == 0 or (peer == 1 and bots_only):
-		return _bot_cmd(i, delta)
+		e["sit"] = true      # robo senta sozinho ao encostar
+		var bc := _bot_cmd(i, delta)
+		# neste jogo so existe rasteira: o que o robo faria no soco vira rasteira
+		if bc["punch"]:
+			bc["sweep"] = true
+		bc["punch"] = false
+		bc["parry"] = false
+		return bc
 	var mv: Vector2 = e["net_move"]
 	var bits := int(e["net_held"])
 	if peer == _my_id():
@@ -1088,7 +1092,8 @@ func _entrant_cmd(i: int, delta: float) -> Dictionary:
 	var was := int(e["held"])
 	e["held"] = bits
 	var fresh := bits & ~was
-	return {"move": mv, "punch": (fresh & 1) != 0, "parry": (fresh & 2) != 0, "sweep": (fresh & 4) != 0, "jump": (bits & 8) != 0}
+	e["sit"] = (bits & 2) != 0
+	return {"move": mv, "punch": false, "parry": false, "sweep": (fresh & 4) != 0, "jump": (bits & 8) != 0}
 
 
 func _flat_pos(n: Node3D) -> Vector2:
@@ -1331,7 +1336,7 @@ func _chairs_vs_players() -> void:
 			var l := d.length()
 			var n := d / l if l > 0.01 else Vector2(1.0, 0.0)
 			if state == STOP and c["who"] == null:
-				if l < sit_d and p.can_sit():
+				if l < sit_d and p.can_sit() and entrants[i].get("sit", true):
 					sit_d = l
 					sitter = p
 				continue
@@ -2097,7 +2102,7 @@ func _update_hud() -> void:
 			for c in chairs:
 				if int(c["light"]) == 1:
 					free += 1
-			msg = "CORRA PRA UMA CADEIRA VERDE!" if free > 0 else "SEM CADEIRA LIVRE: ARRANQUE ALGUEM DE LUZ AMARELA!"
+			msg = "CADEIRA VERDE: APERTE E PRA SENTAR!" if free > 0 else "SEM CADEIRA LIVRE: RASTEIRA EM ALGUEM DE LUZ AMARELA!"
 			msg_col = C_FREE if free > 0 else C_BUSY
 	l_me.text = msg
 	l_me.add_theme_color_override("font_color", msg_col)

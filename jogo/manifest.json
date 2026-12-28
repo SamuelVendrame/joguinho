@@ -1,9 +1,9 @@
 {
- "version": 53,
+ "version": 54,
  "files": {
   "anim.gd": "5c83271437337a92391d3c85b9b29bfa9c6613dccf09eec05c920938ee41ba08",
   "auditado.gd": "3f0fdd8472eda7ee0ea08cf64b6e8a455de270ec7507428192a28ce798f4b5c2",
-  "cadeiras.gd": "9d0402a4a8463c0175bf6badc42fa556720aea3406555967ec83765e3da73ae1",
+  "cadeiras.gd": "00266f59ec5c1fff5944c82dfa443ed542d1acf0928a7eac47e508b917db478c",
   "cadeiras.tscn": "dc6d43748f239f6791f0da44d2ce6159b6ec55397c59e2917ad377e7c1a18a40",
   "cosmetics.gd": "cec9925154152f97d5ef367d8dff37781d2032a37722558fc1b55e25c8e4aac3",
   "crosshair.gd": "c9ef1de59674cd27d92e1de8ac63b99f39c0d5e6db30469b4446a05416decc4d",
