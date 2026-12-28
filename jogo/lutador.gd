@@ -44,6 +44,20 @@ var parry_cd := 0.0
 var immune := 0.0
 var dead := false
 var events: Array = []     # "soco", "bloqueio", "rasteira", "nocaute": o duelo le e limpa
+# Rede: quem defende de longe ve o soco atrasado, entao o parry dele chega atrasado no host.
+# Com parry_grace > 0 o soco que acertou fica "pendurado" esse tempo: se o parry chegar
+# nesse meio tempo, vale como aparado. Sozinho (ou robo) fica 0 e nada muda.
+var parry_grace := 0.0
+var pending_att = null
+var pending_t := 0.0
+var pending_push := Vector3.ZERO
+# No cliente o lutador e marionete: so recebe do host onde esta e o que esta fazendo.
+var puppet := false
+var net_pos := Vector3.ZERO
+var net_yaw := 0.0
+var net_floor := true
+var net_speed := 0.0
+var net_fresh := true
 
 
 func setup(cfg: Dictionary) -> void:
@@ -74,7 +88,19 @@ func _face_foe(max_dist: float) -> void:
 		facing = d.normalized()
 
 
+# Ajuda de mira pequena pra quem joga em primeira pessoa: so acerta o rumo do soco se o
+# adversario ja esta quase no meio da tela (uns 25 graus) e perto.
+func _aim_assist() -> void:
+	if foe == null:
+		return
+	var d: Vector3 = foe.global_position - global_position
+	d.y = 0.0
+	if d.length() > 0.05 and d.length() < 2.5 and facing.dot(d.normalized()) > 0.9:
+		facing = d.normalized()
+
+
 func step(delta: float) -> void:
+	_pending_step(delta)
 	st += delta
 	sweep_cd = maxf(0.0, sweep_cd - delta)
 	parry_cd = maxf(0.0, parry_cd - delta)
@@ -82,23 +108,38 @@ func step(delta: float) -> void:
 	var floor_now := is_on_floor()
 	var mv: Vector2 = cmd["move"]
 	var want := Vector3(mv.x, 0.0, mv.y)
+	# primeira pessoa (gente): cmd["look"] diz pra onde olha; anda relativo ao olhar (W = frente)
+	var aimed: bool = cmd.has("look")
+	var look_dir := facing
+	if aimed:
+		var ly: float = cmd["look"]
+		look_dir = Vector3(sin(ly), 0.0, cos(ly))
+		want = look_dir * (-mv.y) + Vector3(-look_dir.z, 0.0, look_dir.x) * mv.x
 	if want.length() > 1.0:
 		want = want.normalized()
 	var hv := Vector3(velocity.x, 0.0, velocity.z)
 	match state:
 		"livre":
 			hv = hv.move_toward(want * SPEED, ACCEL * delta)
-			if want.length() > 0.1:
+			if aimed:
+				facing = look_dir
+			elif want.length() > 0.1:
 				facing = want.normalized()
 			if floor_now and cmd["jump"]:
 				velocity.y = JUMP
 			if cmd["punch"]:
 				_start("soco")
 				punch_done = false
-				_face_foe(3.5)
+				if aimed:
+					_aim_assist()
+				else:
+					_face_foe(3.5)
 			elif cmd["parry"] and parry_cd <= 0.0:
 				_start("parry")
-				_face_foe(4.0)
+				if not aimed:
+					_face_foe(4.0)
+				if pending_att != null:
+					_pending_step(0.0)     # o parry chegou dentro da folga: vale ja
 			elif cmd["sweep"] and sweep_cd <= 0.0 and floor_now:
 				_start("rasteira")
 				sweep_hit = false
@@ -142,7 +183,10 @@ func step(delta: float) -> void:
 	velocity.z = hv.z
 	velocity.y -= GRAV * delta
 	move_and_slide()
-	rotation.y = lerp_angle(rotation.y, atan2(facing.x, facing.z), clampf(delta * 14.0, 0.0, 1.0))
+	if aimed and state == "livre":
+		rotation.y = atan2(facing.x, facing.z)
+	else:
+		rotation.y = lerp_angle(rotation.y, atan2(facing.x, facing.z), clampf(delta * 14.0, 0.0, 1.0))
 	_animate(delta, floor_now, hv.length())
 
 
@@ -190,8 +234,85 @@ func receive_punch(att) -> void:
 		return
 	if immune > 0.0:
 		return
+	var push: Vector3 = att.facing * PUNCH_PUSH + Vector3.UP * 2.5
+	if parry_grace > 0.0 and state == "livre" and pending_att == null:
+		pending_att = att
+		pending_t = parry_grace
+		pending_push = push
+		return
 	events.append("soco")
-	take_hit(PUNCH_DMG, att.facing * PUNCH_PUSH + Vector3.UP * 2.5, 0.32)
+	take_hit(PUNCH_DMG, push, 0.32)
+
+
+# Soco pendurado (ver parry_grace): vira aparado se o parry comecou, ou acerta quando o tempo acaba.
+func _pending_step(delta: float) -> void:
+	if pending_att == null:
+		return
+	if dead:
+		pending_att = null
+		return
+	if state == "parry":
+		var att = pending_att
+		pending_att = null
+		events.append("bloqueio")
+		if is_instance_valid(att) and not att.dead:
+			att.stun(PARRY_STUN, -att.facing * 4.0 + Vector3.UP * 2.0)
+		_start("livre")
+		parry_cd = 0.15
+		return
+	# so vence no passo seguinte ao fim da folga: o comando de parry que chegou neste passo
+	# ainda nao foi lido quando esta funcao roda (ela e a primeira coisa do step)
+	if pending_t > 0.0:
+		pending_t -= delta
+	else:
+		pending_att = null
+		if immune <= 0.0:
+			events.append("soco")
+			take_hit(PUNCH_DMG, pending_push, 0.32)
+
+
+# ---------------------------------------------------------------- marionete (cliente de rede)
+
+func make_puppet() -> void:
+	puppet = true
+	collision_layer = 0
+	collision_mask = 0
+	net_pos = position
+	net_yaw = rotation.y
+
+
+func net_apply(new_state: String, pos: Vector3, yaw: float, new_st: float, new_hp: float, floor_now: bool, is_dead: bool, dt: float) -> void:
+	var flat := Vector2(pos.x - net_pos.x, pos.z - net_pos.z).length()
+	net_speed = lerpf(net_speed, flat / maxf(dt, 0.001), 0.5)
+	net_pos = pos
+	net_yaw = yaw
+	net_floor = floor_now
+	if new_state != state or absf(new_st - st) > 0.25:
+		st = new_st
+	state = new_state
+	hp = new_hp
+	dead = is_dead
+
+
+# O host avisou na hora que um golpe comecou (nao espera o proximo retrato).
+func net_act(new_state: String) -> void:
+	if state != new_state:
+		state = new_state
+		st = 0.0
+
+
+func puppet_step(delta: float) -> void:
+	st += delta
+	var k := 1.0 - exp(-delta * 18.0)
+	if net_fresh or position.distance_to(net_pos) > 3.0:
+		position = net_pos
+		rotation.y = net_yaw
+		net_fresh = false
+	else:
+		position = position.lerp(net_pos, k)
+		rotation.y = lerp_angle(rotation.y, net_yaw, k)
+	facing = Vector3(sin(net_yaw), 0.0, cos(net_yaw))
+	_animate(delta, net_floor, net_speed)
 
 
 func take_hit(dmg: float, push: Vector3, stun_time: float) -> void:

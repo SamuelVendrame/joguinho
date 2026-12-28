@@ -1,13 +1,28 @@
 extends Node3D
-# Duelo (treino, sem rede): campeonato mata-mata numa ilha, um duelo por vez.
-# Voce contra robos. Quem e eliminado vira plateia e joga objeto na ilha.
+# Duelo: campeonato mata-mata numa ilha, um duelo por vez. Sozinho contra robos ou em rede.
+# Quem luta ve em primeira pessoa; quem espera ou foi eliminado ve de cima e joga objeto na ilha.
 # Soco, parry e rasteira estao em lutador.gd; o boneco em voluntario.gd.
+#
+# Rede (igual a corrida e as cadeiras: ENet, host manda em tudo, porta 24565): o host simula
+# os dois lutadores, a ilha e os objetos. O cliente so manda o que esta apertando e pra onde
+# olha (net_cmd) e desenha o que chega: retrato ~30x por segundo (net_snap, sem garantia) e os
+# avisos que nao podem se perder (net_start, net_duel, net_fight, net_result, net_champ,
+# net_throw, net_act).
 
 const LutScript = preload("res://lutador.gd")
 const VolScript = preload("res://voluntario.gd")
 const Estilo = preload("res://estilo.gd")
 const HudScript = preload("res://hud.gd")
 const UI = preload("res://ui.gd")
+
+# ---- Primeira pessoa (quem esta lutando ve pelos olhos do boneco) ----
+const MOUSE_SENS := 0.0026     # radianos por pixel de mouse
+const PITCH_MAX := 1.22        # limite de olhar pra cima/baixo (~70 graus)
+const FP_FOV := 92.0           # aberto: a luta e colada (menos de 1 m) e os bracos precisam caber na tela
+const FP_DROP := 0.0           # camera na altura dos olhos...
+const FP_AHEAD := -0.16        # ...um pouco recuada (na nuca): os proprios ombros e bracos entram na tela
+const FP_PITCH := -0.18        # olhar inicial, levemente pra baixo
+const OVER_FOV := 46.0         # camera de cima (plateia)
 
 const ISLAND_R := 7.0
 const MIN_R := 2.2
@@ -25,13 +40,54 @@ const SKINS := [Color(0.94, 0.82, 0.72), Color(0.89, 0.79, 0.68), Color(0.84, 0.
 const HAIRS := [Color(0.11, 0.11, 0.12), Color(0.29, 0.17, 0.09), Color(0.42, 0.29, 0.17), Color(0.7, 0.26, 0.12),
 	Color(0.85, 0.7, 0.29), Color(0.73, 0.73, 0.71)]
 const STYLES := ["curto", "curto", "comprido", "coque", "careca"]
+const NET_VERSION := 1         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
+const NET_PORT := 24565        # a mesma porta da corrida e das cadeiras
+const MAX_CLIENTS := 15
+const SNAP_EVERY := 2          # um retrato a cada N passos de fisica (60 / 2 = 30 por segundo)
+const PING_EVERY := 30         # o host mede o atraso de cada cliente a cada N passos
+const GRACE_MAX := 0.12        # teto da folga de parry pra quem defende de longe (s)
+const STATES := ["livre", "soco", "parry", "rasteira", "levanta", "atordoado", "caido", "ko"]
 
 enum { SETUP, INTRO, FIGHT, RESULT, CHAMP }
 
 var state := SETUP
 var state_t := 0.0
 var size_i := 2
-var entrants: Array = []       # {name, cfg, human, alive, crowd, slot}
+var entrants: Array = []       # {name, cfg, peer, human, alive, crowd, slot, held, net_move, net_held, net_yaw, throw_cd}
+var net_mode := "local"        # "local", "host" ou "client"
+var port := NET_PORT
+var net_version_n := NET_VERSION
+var bots_only := false         # teste: ninguem no teclado deste processo
+var fixed_order := false       # teste: nao embaralha a chave (gente primeiro, na ordem em que entrou)
+var parry_comp := 1.0          # folga de parry = essa fracao do vai-e-volta do cliente (0 desliga; ver GRACE_MAX)
+var lobby: Array = []          # host: {peer, name} de quem esta na sala (ele incluso)
+var lobby_names: Array = []
+var lobby_seats := 8
+var lobby_playing := false
+var status := ""
+var roster: Array = []         # {name, peer, cfg} do campeonato atual
+var peer_slot := {}            # host: peer -> indice em entrants
+var rtt := {}                  # host: peer -> vai-e-volta medido (s)
+var round_count := 0
+var net_tick := 0
+var snap_now := false
+var snap_bytes := 0
+var snap_count := 0
+var last_snap_ms := 0
+var seen := {}                 # host: ultimo estado de cada lutador que foi avisado
+var debug_lag := 0.0           # teste: atrasa tudo que chega pela rede (s)
+var lag_q: Array = []
+var test_keys = null           # teste: [Vector2, bits, olhar] no lugar do teclado e do mouse
+var debug_events := false      # teste: guarda em ev_log o que aconteceu com cada lutador
+var ev_log: Array = []
+var typing_ip := false
+var champ_text := ""
+var look_yaw := 0.0            # pra onde o jogador daqui esta olhando (primeira pessoa)
+var look_pitch := FP_PITCH
+var fp_on := false
+var fp_eye := Vector3.ZERO
+var fp_roll := 0.0
+var cross: Control
 var round_list: Array = []
 var winners: Array = []
 var duel_i := 0
@@ -40,12 +96,11 @@ var fa = null
 var fb = null
 var ia := -1
 var ib := -1
-var human_i := 0
+var human_i := -1
 var fight_t := 0.0
 var end_wait := 0.0
 var death := {}
 var ai := {}
-var prev := {"punch": false, "parry": false, "sweep": false}
 var thrown: Array = []
 var throw_cd := 0.0
 var bot_throw := 2.0
@@ -66,6 +121,14 @@ var sheet: Dictionary
 var keys_bar: Control
 var keys_mode := ""
 var setup_root: Control
+var sizes_root: Control
+var modes_root: Control
+var ip_root: Control
+var ip_box: LineEdit
+var f_sizes: Label
+var f_head: Label
+var f_body: Label
+var f_status: Label
 var size_boxes: Array = []
 
 
@@ -74,11 +137,20 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_build_world()
 	_build_hud()
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_lost)
 	_show_setup()
 
 
 func _exit_tree() -> void:
 	Engine.time_scale = 1.0
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	# fecha a sala ao sair da cena, senao os outros modos nao conseguem abrir a deles depois
+	if net_mode != "local":
+		multiplayer.multiplayer_peer = null
 
 
 # ---------------------------------------------------------------- mundo
@@ -181,29 +253,78 @@ func _build_hud() -> void:
 	timer_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(timer_root)
 	l_timer = UI.chip(timer_root, "", Vector2(590.0, 58.0), Vector2(100.0, 50.0), 36, UI.PAPER)
-	sheet = UI.sheet(layer, Vector2(1066.0, 116.0), Vector2(186.0, 420.0), "CHAVE")
+	sheet = UI.sheet(layer, Vector2(1016.0, 116.0), Vector2(236.0, 420.0), "CHAVE")
 	banner = UI.banner(layer, 250.0)
 	stamp = UI.stamp(layer, Vector2(640.0, 170.0))
 	keys_bar = UI.keys(layer, [])
-	# formulario da tela inicial
-	setup_root = Control.new()
-	setup_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(setup_root)
-	UI.panel(setup_root, Vector2(260.0, 150.0), Vector2(760.0, 380.0), "paper")
-	UI.hazard(setup_root, Vector2(262.0, 152.0), Vector2(756.0, 10.0))
-	UI.text(setup_root, "PROPOSTA 0519  -  EM HOMOLOGACAO", Vector2(290.0, 178.0), Vector2(700.0, 26.0), 17, UI.MUTED)
-	UI.text(setup_root, "RESOLUCAO DE CONFLITOS", Vector2(290.0, 196.0), Vector2(700.0, 64.0), 54, UI.INK)
-	var d := UI.text(setup_root, "Combate individual em plataforma elevada, um duelo por vez. Quem cair ou zerar a vida e eliminado e passa a jogar objetos da plateia.",
-		Vector2(290.0, 262.0), Vector2(700.0, 60.0), 19, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
-	UI.wrap_text(d, Vector2(700.0, 60.0))
-	UI.text(setup_root, "VOLUNTARIOS", Vector2(290.0, 336.0), Vector2(300.0, 24.0), 16, UI.MUTED)
+	# mira da primeira pessoa
+	cross = _group(layer)
+	var dot_back := ColorRect.new()
+	dot_back.color = UI.INK
+	dot_back.position = Vector2(636.0, 356.0)
+	dot_back.size = Vector2(8.0, 8.0)
+	dot_back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cross.add_child(dot_back)
+	var dot_in := ColorRect.new()
+	dot_in.color = UI.PAPER
+	dot_in.position = Vector2(638.0, 358.0)
+	dot_in.size = Vector2(4.0, 4.0)
+	dot_in.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cross.add_child(dot_in)
+	cross.visible = false
+	# formulario da tela inicial / sala de espera
+	var center := HORIZONTAL_ALIGNMENT_CENTER
+	setup_root = _group(layer)
+	UI.panel(setup_root, Vector2(230.0, 96.0), Vector2(820.0, 484.0), "paper")
+	UI.hazard(setup_root, Vector2(232.0, 98.0), Vector2(816.0, 10.0))
+	UI.text(setup_root, "PROPOSTA 0519  -  EM HOMOLOGACAO", Vector2(260.0, 122.0), Vector2(760.0, 26.0), 17, UI.MUTED)
+	UI.text(setup_root, "RESOLUCAO DE CONFLITOS", Vector2(260.0, 140.0), Vector2(760.0, 64.0), 54, UI.INK)
+	var d := UI.text(setup_root, "Combate individual em plataforma elevada, um duelo por vez, em primeira pessoa. Quem cair ou zerar a vida e eliminado e passa a jogar objetos da plateia. Soco ganha da rasteira. Parry ganha do soco. Rasteira ganha do parry.",
+		Vector2(260.0, 206.0), Vector2(760.0, 78.0), 18, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.wrap_text(d, Vector2(760.0, 78.0))
+	sizes_root = _group(setup_root)
+	f_sizes = UI.text(sizes_root, "VOLUNTARIOS", Vector2(260.0, 292.0), Vector2(760.0, 24.0), 16, UI.MUTED)
 	for i in SIZES.size():
-		var pos := Vector2(290.0 + i * 112.0, 364.0)
-		var p := UI.panel(setup_root, pos, Vector2(100.0, 64.0), "line")
-		UI.text(setup_root, str(SIZES[i]), pos, Vector2(100.0, 64.0), 38, UI.INK, HORIZONTAL_ALIGNMENT_CENTER)
-		UI.text(setup_root, "tecla %d" % (i + 1), pos + Vector2(0.0, 66.0), Vector2(100.0, 20.0), 14, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER, false)
+		var pos := Vector2(260.0 + i * 112.0, 320.0)
+		var p := UI.panel(sizes_root, pos, Vector2(100.0, 60.0), "line")
+		UI.text(sizes_root, str(SIZES[i]), pos, Vector2(100.0, 60.0), 36, UI.INK, center)
+		UI.text(sizes_root, "tecla %d" % (i + 1), pos + Vector2(0.0, 62.0), Vector2(100.0, 20.0), 14, UI.MUTED, center, false)
 		size_boxes.append(p)
-	UI.text(setup_root, "Soco ganha da rasteira.  Parry ganha do soco.  Rasteira ganha do parry.", Vector2(290.0, 472.0), Vector2(700.0, 26.0), 17, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+	modes_root = _group(setup_root)
+	UI.text(modes_root, "COMO JOGAR", Vector2(260.0, 410.0), Vector2(760.0, 24.0), 16, UI.MUTED)
+	var modes := [["ENTER", "Sozinho com robos"], ["H", "Abrir sala (host)"], ["C", "Conectar numa sala"]]
+	for i in modes.size():
+		var pos2 := Vector2(260.0 + i * 256.0, 438.0)
+		var cw := 74.0 if i == 0 else 40.0
+		UI.panel(modes_root, pos2, Vector2(244.0, 64.0), "line")
+		var cap := UI.panel(modes_root, pos2 + Vector2(10.0, 14.0), Vector2(cw, 36.0), "line")
+		cap.add_theme_stylebox_override("panel", UI.box(UI.INK, UI.INK, 2, 4))
+		UI.text(modes_root, str(modes[i][0]), pos2 + Vector2(10.0, 14.0), Vector2(cw, 36.0), 18, UI.PAPER, center)
+		UI.text(modes_root, str(modes[i][1]), pos2 + Vector2(cw + 20.0, 0.0), Vector2(224.0 - cw - 20.0, 64.0), 18, UI.INK)
+	f_head = UI.text(setup_root, "", Vector2(260.0, 292.0), Vector2(760.0, 30.0), 22, UI.INK)
+	f_body = UI.text(setup_root, "", Vector2(260.0, 326.0), Vector2(760.0, 150.0), 19, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.wrap_text(f_body, Vector2(760.0, 150.0))
+	f_status = UI.text(setup_root, "", Vector2(260.0, 524.0), Vector2(760.0, 50.0), 18, UI.RED)
+	UI.wrap_text(f_status, Vector2(760.0, 50.0))
+	ip_root = _group(setup_root)
+	ip_root.theme = UI.theme()
+	ip_box = LineEdit.new()
+	ip_box.position = Vector2(260.0, 380.0)
+	ip_box.size = Vector2(420.0, 50.0)
+	ip_box.placeholder_text = "IP do host"
+	ip_box.max_length = 60
+	ip_box.add_theme_color_override("font_color", UI.LIGHT)
+	ip_box.text_submitted.connect(_on_ip_submitted)
+	ip_box.gui_input.connect(_on_ip_key)
+	ip_root.add_child(ip_box)
+
+
+# Um no vazio pra poder esconder varias pecas do kit de uma vez.
+func _group(parent: Node) -> Control:
+	var c := Control.new()
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(c)
+	return c
 
 
 func _say(big: String, sub: String = "", col: Color = UI.INK) -> void:
@@ -217,15 +338,33 @@ func _keys(mode: String) -> void:
 	var items: Array = []
 	match mode:
 		"setup":
-			items = [["1 2 3 4", "quantos voluntarios"], ["ENTER", "comeca"], ["ESC", "volta pro menu"]]
+			items = [["1 2 3 4", "quantos voluntarios"], ["ENTER", "joga sozinho"], ["H", "abre sala"], ["C", "conecta"], ["ESC", "volta pro menu"]]
+		"host":
+			items = [["1 2 3 4", "lugares"], ["ENTER", "comeca"], ["ESC", "fecha a sala"]]
+		"client":
+			items = [["", "Aguardando o host."], ["ESC", "sai da sala"]]
+		"ip":
+			items = [["ENTER", "conecta"], ["ESC", "cancela"]]
 		"luta":
-			items = [["WASD", "anda"], ["CLIQUE ESQ / J", "soco"], ["CLIQUE DIR / K", "parry"], ["SHIFT / L", "rasteira"], ["ESPACO", "pulo"]]
+			items = [["MOUSE", "olha"], ["WASD", "anda"], ["CLIQUE ESQ", "soco"], ["CLIQUE DIR", "parry"], ["SHIFT", "rasteira"], ["ESPACO", "pulo"], ["ESC", "sai"]]
 		"fora":
 			items = [["CLIQUE", "joga um objeto na ilha"], ["F", "acelera"], ["ESC", "sai"]]
+		"fora_net":
+			items = [["CLIQUE", "joga um objeto na ilha"], ["ESC", "sai da sala"]]
 		"espera":
 			items = [["", "Aguardando sua vez."], ["F", "acelera os duelos dos outros"], ["ESC", "sai"]]
+		"espera_net":
+			items = [["", "Aguardando sua vez."], ["ESC", "sai da sala"]]
+		"demo":
+			items = [["", "Demonstracao: so robos."], ["ESC", "sai"]]
+		"assiste":
+			items = [["", "Assistindo. Voce entra no proximo campeonato."], ["ESC", "sai da sala"]]
 		"fim":
 			items = [["R", "joga de novo"], ["ESC", "volta pro menu"]]
+		"fim_host":
+			items = [["R", "volta pra sala com todo mundo"], ["ESC", "fecha a sala"]]
+		"fim_client":
+			items = [["", "Aguardando o host voltar pra sala."], ["ESC", "sai da sala"]]
 	UI.set_keys(keys_bar, items)
 
 
@@ -237,16 +376,98 @@ func _hud_fight(on: bool) -> void:
 
 func _show_setup() -> void:
 	state = SETUP
+	state_t = 0.0
+	Engine.time_scale = 1.0
+	_clear_match()
 	_hud_fight(false)
+	reticle.visible = false
 	UI.set_stamp(stamp, "")
+	champ_text = ""
 	_say("", "")
-	l_round.text = "DUELO  -  TREINO CONTRA ROBOS"
 	sheet["root"].visible = false
+	_setup_text()
+
+
+func _clear_match() -> void:
+	for f in [fa, fb]:
+		if f != null and is_instance_valid(f):
+			f.queue_free()
+	fa = null
+	fb = null
+	ia = -1
+	ib = -1
+	for c in crowd_root.get_children():
+		c.queue_free()
+	for t in thrown:
+		if is_instance_valid(t["node"]):
+			t["node"].queue_free()
+	thrown.clear()
+	entrants.clear()
+	peer_slot.clear()
+	seen.clear()
+	human_i = -1
+	radius = ISLAND_R
+	_set_radius(radius)
+
+
+# Tela de espera: sozinho (escolhe jogar com robos, abrir sala ou conectar), host ou cliente.
+func _setup_text() -> void:
+	if state != SETUP:
+		return
 	setup_root.visible = true
+	f_status.text = status
+	ip_root.visible = typing_ip
+	modes_root.visible = false
+	sizes_root.visible = false
+	f_head.position.y = 292.0
+	f_body.position.y = 326.0
+	f_head.text = ""
+	f_body.text = ""
+	var marked := size_i
+	if net_mode == "host":
+		var seats := _seats()
+		l_round.text = "SALA ABERTA  -  PORTA %d" % port
+		sizes_root.visible = true
+		f_sizes.text = "LUGARES  (robos completando: %d)" % (seats - lobby.size())
+		if seats != SIZES[size_i]:
+			marked = SIZES.find(seats)
+		f_head.position.y = 410.0
+		f_body.position.y = 442.0
+		f_head.text = "NA SALA (%d)" % lobby_names.size()
+		f_body.text = "%s\nPasse seu IP (o do Radmin) pros amigos e aperte ENTER quando todos chegarem." % ", ".join(lobby_names)
+		_keys("host")
+	elif net_mode == "client":
+		l_round.text = "SALA DE ESPERA"
+		if lobby_names.is_empty():
+			f_head.text = "CONECTANDO..."
+			f_body.text = "Se demorar, confira o IP e se o host abriu a sala."
+		else:
+			f_head.text = "CAMPEONATO EM ANDAMENTO. VOCE ENTRA NO PROXIMO." if lobby_playing else "CONECTADO. AGUARDANDO O HOST COMECAR."
+			f_body.text = "Na sala (%d): %s\n\nLugares: %d (robos completam)" % [lobby_names.size(), ", ".join(lobby_names), lobby_seats]
+		_keys("client")
+	elif typing_ip:
+		l_round.text = "CONECTAR NUMA SALA"
+		f_head.text = "CONECTAR NUMA SALA"
+		f_body.text = "Digite o IP do host (o do Radmin) e aperte ENTER."
+		_keys("ip")
+	else:
+		l_round.text = "DUELO"
+		sizes_root.visible = true
+		modes_root.visible = true
+		f_sizes.text = "VOLUNTARIOS"
+		_keys("setup")
 	for i in size_boxes.size():
-		var on: bool = i == size_i
+		var on: bool = i == marked
 		size_boxes[i].add_theme_stylebox_override("panel", UI.box(UI.WARN if on else Color(0, 0, 0, 0), UI.INK, 4 if on else 2, 3))
-	_keys("setup")
+
+
+# Lugares do campeonato: o escolhido, ou o proximo tamanho em que caiba todo mundo da sala.
+func _seats() -> int:
+	var n: int = SIZES[size_i]
+	for sz in SIZES:
+		if n < lobby.size() and int(sz) >= lobby.size():
+			n = int(sz)
+	return maxi(n, lobby.size())
 
 
 # ---------------------------------------------------------------- campeonato
@@ -259,20 +480,61 @@ func _random_cfg(i: int, detail: bool) -> Dictionary:
 	}
 
 
+func _my_id() -> int:
+	return 1 if net_mode == "local" else multiplayer.get_unique_id()
+
+
+# Host (ou jogo sozinho): monta a chave. Gente e robos embaralhados; robos completam os lugares.
 func _start_tournament() -> void:
-	for c in crowd_root.get_children():
-		c.queue_free()
-	entrants.clear()
-	var n: int = SIZES[size_i]
+	if net_mode == "client":
+		return
+	typing_ip = false
+	var humans: Array = []
+	if net_mode == "host":
+		humans = lobby.duplicate()
+	elif not bots_only:
+		humans.append({"peer": 1, "name": str(HudScript.saved_name())})
+	var n := maxi(SIZES[size_i], humans.size())
+	if net_mode == "host":
+		n = _seats()
 	var names := NAMES.duplicate()
 	names.shuffle()
-	human_i = randi() % n
+	var list: Array = []
+	for i in n:
+		if i < humans.size():
+			list.append({"name": str(humans[i]["name"]), "peer": int(humans[i]["peer"])})
+		else:
+			list.append({"name": str(names[i % names.size()]), "peer": 0})
+	if not fixed_order:
+		list.shuffle()
 	for i in n:
 		var cfg := _random_cfg(i, false)
-		var nm: String = names[i % names.size()]
-		if i == human_i:
-			nm = str(HudScript.saved_name())
-		cfg["name"] = nm
+		cfg["name"] = list[i]["name"]
+		list[i]["cfg"] = cfg
+	_build_tournament(list, {})
+	if net_mode == "host":
+		rpc("net_start", list, {})
+		_send_lobby()
+	round_list = []
+	for i in n:
+		round_list.append(i)
+	winners = []
+	duel_i = 0
+	duel_n = 0
+	_next_duel()
+
+
+# Monta a plateia e a chave a partir da lista. Roda igual no host e no cliente.
+# sync so vem pra quem entrou com o campeonato andando.
+func _build_tournament(list: Array, sync: Dictionary) -> void:
+	_clear_match()
+	roster = list
+	var n := list.size()
+	var me := _my_id()
+	for i in n:
+		var r: Dictionary = list[i]
+		var cfg: Dictionary = r["cfg"]
+		var peer := int(r["peer"])
 		# lugar na plateia: arco do lado de la da ilha, em duas fileiras
 		var a := deg_to_rad(lerpf(205.0, 335.0, (i + 0.5) / float(n)))
 		var rr := 9.6 + (i % 2) * 1.7
@@ -283,18 +545,33 @@ func _start_tournament() -> void:
 		m.build(cfg)
 		m.position = slot
 		m.rotation.y = atan2(-slot.x, -slot.z)
-		entrants.append({"name": nm, "cfg": cfg, "human": i == human_i, "alive": true, "crowd": m, "slot": slot})
-	round_list = []
-	for i in n:
-		round_list.append(i)
-	winners = []
-	duel_i = 0
-	duel_n = 0
+		var mine := peer == me and peer != 0 and not bots_only
+		if mine:
+			human_i = i
+		if peer != 0:
+			peer_slot[peer] = i
+		entrants.append({"name": str(r["name"]), "cfg": cfg, "peer": peer, "human": mine, "alive": true, "crowd": m, "slot": slot,
+			"held": 0, "net_move": Vector2.ZERO, "net_held": 0, "net_yaw": 0.0, "throw_cd": 0.0})
 	_say("", "")
 	UI.set_stamp(stamp, "")
+	champ_text = ""
 	setup_root.visible = false
 	sheet["root"].visible = true
-	_next_duel()
+	keys_mode = ""
+	state = INTRO
+	state_t = 0.0
+	l_round.text = "DUELO"
+	if not sync.is_empty():
+		var outs: Array = sync["outs"]
+		for i in outs:
+			entrants[int(i)]["alive"] = false
+		var dl: Array = sync["duel"]
+		if dl.size() == 4:
+			_apply_duel(int(dl[0]), int(dl[1]), int(dl[2]), int(dl[3]))
+			state = int(sync["state"])
+			if state != INTRO:
+				_say("", "")
+	_update_list()
 
 
 func _round_name(count: int) -> String:
@@ -313,7 +590,9 @@ func _next_duel() -> void:
 		winners = []
 		duel_i = 0
 		if round_list.size() <= 1:
-			_champion(round_list[0])
+			_apply_champion(round_list[0])
+			if net_mode == "host":
+				rpc("net_champ", int(round_list[0]))
 			return
 	var a: int = round_list[duel_i * 2]
 	if duel_i * 2 + 1 >= round_list.size():
@@ -324,12 +603,33 @@ func _next_duel() -> void:
 	var b: int = round_list[duel_i * 2 + 1]
 	duel_i += 1
 	duel_n += 1
-	_start_duel(a, b)
+	_apply_duel(a, b, duel_n, round_list.size())
+	if net_mode == "host":
+		rpc("net_duel", a, b, duel_n, round_list.size())
 
 
-func _start_duel(a: int, b: int) -> void:
+# Tira os lutadores do duelo que acabou e devolve os dois pra plateia.
+func _drop_fighters() -> void:
+	for f in [fa, fb]:
+		if f != null and is_instance_valid(f):
+			f.queue_free()
+	fa = null
+	fb = null
+	for k in [ia, ib]:
+		if k >= 0 and k < entrants.size():
+			entrants[k]["crowd"].visible = true
+	ia = -1
+	ib = -1
+	seen.clear()
+
+
+# Poe os dois na ilha e mostra a chamada. Igual no host e no cliente (la sao marionetes).
+func _apply_duel(a: int, b: int, n: int, count: int) -> void:
+	_drop_fighters()
 	ia = a
 	ib = b
+	duel_n = n
+	round_count = count
 	fa = _make_fighter(a, Vector3(-3.0, 0.05, 0.0))
 	fb = _make_fighter(b, Vector3(3.0, 0.05, 0.0))
 	fa.foe = fb
@@ -338,6 +638,18 @@ func _start_duel(a: int, b: int) -> void:
 	fb.facing = Vector3(-1.0, 0.0, 0.0)
 	fa.rotation.y = PI / 2.0
 	fb.rotation.y = -PI / 2.0
+	if net_mode == "client":
+		fa.make_puppet()
+		fb.make_puppet()
+	# quem luta daqui ve em primeira pessoa: comeca olhando pro adversario, sem a propria cabeca na frente
+	if human_i == a or human_i == b:
+		var mine = fa if human_i == a else fb
+		look_yaw = mine.rotation.y
+		look_pitch = FP_PITCH
+		mine.model.set_first_person(true)
+		fp_eye = mine.position + Vector3.UP * 1.75
+	entrants[a]["net_yaw"] = PI / 2.0
+	entrants[b]["net_yaw"] = -PI / 2.0
 	ai = {fa: {"cool": 0.6, "parry_in": -1.0, "jump_in": -1.0, "saw": ""}, fb: {"cool": 0.8, "parry_in": -1.0, "jump_in": -1.0, "saw": ""}}
 	death = {}
 	fight_t = 0.0
@@ -354,14 +666,40 @@ func _start_duel(a: int, b: int) -> void:
 	var pair := [a, b]
 	for k in 2:
 		var e = entrants[pair[k]]
-		cards[k]["name"].text = str(e["name"]) + ("  (voce)" if e["human"] else "")
+		cards[k]["name"].text = _tagged(pair[k])
 		cards[k]["strip"].color = e["cfg"]["wing"]
-	l_round.text = "%s  -  DUELO %d" % [_round_name(round_list.size()), duel_n]
-	_say("%s  x  %s" % [entrants[a]["name"], entrants[b]["name"]], "Matricula %s contra matricula %s" % [entrants[a]["cfg"]["number"], entrants[b]["cfg"]["number"]])
-	var playing: bool = entrants[a]["human"] or entrants[b]["human"]
-	if playing:
+		e["held"] = 0
+		e["net_held"] = 0
+		e["net_move"] = Vector2.ZERO
+	l_round.text = "%s  -  DUELO %d" % [_round_name(count), n]
+	_say("%s  x  %s" % [_short(a), _short(b)], "Matricula %s contra matricula %s" % [entrants[a]["cfg"]["number"], entrants[b]["cfg"]["number"]])
+	if net_mode != "local" or human_i == a or human_i == b:
 		Engine.time_scale = 1.0
 	_update_list()
+
+
+# Nome pra aviso: com o numero do macacao quando tem mais de um com o mesmo nome.
+func _short(i: int) -> String:
+	var e = entrants[i]
+	var nm := str(e["name"])
+	var same := 0
+	for o in entrants:
+		if o["name"] == e["name"]:
+			same += 1
+	if same > 1:
+		nm += " #%s" % str(e["cfg"].get("number", "?"))
+	return nm
+
+
+# Nome com as marcas: (voce), (robo) e o numero do macacao quando o nome repete.
+func _tagged(i: int) -> String:
+	var e = entrants[i]
+	var nm := _short(i)
+	if e["human"]:
+		nm += " (voce)"
+	elif int(e["peer"]) == 0:
+		nm += " (robo)"
+	return nm
 
 
 func _make_fighter(i: int, pos: Vector3):
@@ -381,29 +719,37 @@ func _set_radius(r: float) -> void:
 	island_vis.scale = Vector3(r / ISLAND_R, 1.0, r / ISLAND_R)
 
 
+# Chave: na ordem dos confrontos (1 x 2, 3 x 4...), igual em todas as maquinas.
 func _update_list() -> void:
 	var s := ""
 	for i in entrants.size():
 		var e = entrants[i]
-		var mark := "   "
+		var mark := "    "
 		if i == ia or i == ib:
 			mark = ">> "
 		elif not e["alive"]:
 			mark = "x  "
-		s += "%s%s%s\n" % [mark, e["name"], " (voce)" if e["human"] else ""]
+		s += "%s%s\n" % [mark, _tagged(i)]
 	UI.set_sheet(sheet, s)
 
 
 func _finish(win: int, lose: int) -> void:
-	entrants[lose]["alive"] = false
 	winners.append(win)
+	_apply_result(win, lose)
+	if net_mode == "host":
+		rpc("net_result", win, lose)
+
+
+func _apply_result(win: int, lose: int) -> void:
+	entrants[lose]["alive"] = false
 	state = RESULT
 	state_t = 0.0
-	_say("%s ELIMINADO" % str(entrants[lose]["name"]).to_upper(), "Pena acrescida em 30 dias. %s segue no teste." % entrants[win]["name"], UI.RED)
+	_say("%s ELIMINADO" % _short(lose).to_upper(), "Pena acrescida em 30 dias. %s segue no teste." % _short(win), UI.RED)
 	_update_list()
 
 
-func _champion(i: int) -> void:
+func _apply_champion(i: int) -> void:
+	_drop_fighters()
 	state = CHAMP
 	state_t = 0.0
 	Engine.time_scale = 1.0
@@ -411,15 +757,24 @@ func _champion(i: int) -> void:
 	reticle.visible = false
 	l_round.text = "PROPOSTA 0519  -  RESULTADO"
 	UI.set_stamp(stamp, "APROVADO PARA USO NA POPULACAO")
-	_say("", "%s venceu a avaliacao.\nPena reduzida em 1 dia. Restam 411 anos." % entrants[i]["name"])
-	_keys("fim")
+	champ_text = "%s venceu a avaliacao.\nPena reduzida em 1 dia. Restam 411 anos." % _short(i)
+	_update_list()
+	_say("", champ_text)
+	_keys("fim_host" if net_mode == "host" else ("fim_client" if net_mode == "client" else "fim"))
 	for e in entrants:
 		e["crowd"].visible = true
 
 
 # ---------------------------------------------------------------- comandos
 
-func _human_cmd() -> Dictionary:
+# O que esta apertado agora: [direcao, bits, pra onde olha] (1 soco, 2 parry, 4 rasteira, 8 pulo).
+# A direcao e relativa ao olhar (W = pra frente). E isso que o cliente manda pro host;
+# quem transforma "apertado" em "acabou de apertar" e o host.
+func _read_keys() -> Array:
+	if test_keys != null:
+		return test_keys
+	if typing_ip:
+		return [Vector2.ZERO, 0, look_yaw]
 	var mv := Vector2.ZERO
 	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
 		mv.x -= 1.0
@@ -429,15 +784,45 @@ func _human_cmd() -> Dictionary:
 		mv.y -= 1.0
 	if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
 		mv.y += 1.0
-	var punch: bool = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_physical_key_pressed(KEY_J)
-	var parry: bool = Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_physical_key_pressed(KEY_K)
-	var sweep: bool = Input.is_physical_key_pressed(KEY_SHIFT) or Input.is_physical_key_pressed(KEY_L)
-	var out := {"move": mv, "punch": punch and not prev["punch"], "parry": parry and not prev["parry"],
-		"sweep": sweep and not prev["sweep"], "jump": Input.is_physical_key_pressed(KEY_SPACE)}
-	prev["punch"] = punch
-	prev["parry"] = parry
-	prev["sweep"] = sweep
-	return out
+	var bits := 0
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_physical_key_pressed(KEY_J):
+		bits |= 1
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or Input.is_physical_key_pressed(KEY_K):
+		bits |= 2
+	if Input.is_physical_key_pressed(KEY_SHIFT) or Input.is_physical_key_pressed(KEY_L):
+		bits |= 4
+	if Input.is_physical_key_pressed(KEY_SPACE):
+		bits |= 8
+	return [mv, bits, look_yaw]
+
+
+# Comando do lutador neste passo: robo, teclado daqui ou o que o cliente mandou.
+func _entrant_cmd(i: int, f, delta: float) -> Dictionary:
+	var e = entrants[i]
+	var peer := int(e["peer"])
+	if peer == 0 or (peer == 1 and bots_only):
+		return _bot_cmd(f, delta)
+	var mv: Vector2 = e["net_move"]
+	var bits := int(e["net_held"])
+	var yaw: float = e["net_yaw"]
+	if peer == _my_id():
+		var k := _read_keys()
+		mv = k[0]
+		bits = int(k[1])
+		yaw = float(k[2])
+	var was := int(e["held"])
+	e["held"] = bits
+	var fresh := bits & ~was
+	return {"move": mv, "punch": (fresh & 1) != 0, "parry": (fresh & 2) != 0, "sweep": (fresh & 4) != 0, "jump": (bits & 8) != 0,
+		"look": yaw}
+
+
+# Folga de parry pra quem defende de longe: uma fracao do vai-e-volta dele, com teto.
+func _grace_for(i: int) -> float:
+	var peer := int(entrants[i]["peer"])
+	if net_mode != "host" or peer <= 1 or not rtt.has(peer):
+		return 0.0
+	return clampf(float(rtt[peer]) * parry_comp, 0.0, GRACE_MAX)
 
 
 func _bot_cmd(f, delta: float) -> Dictionary:
@@ -487,8 +872,26 @@ func _bot_cmd(f, delta: float) -> Dictionary:
 
 # ---------------------------------------------------------------- objetos da plateia
 
-func _throw(from: Vector3, to: Vector3) -> void:
+# Host (ou jogo sozinho): o eliminado i joga um objeto em `to`, se o tempo de espera dele ja passou.
+func _host_throw(i: int, to: Vector3) -> void:
+	if i < 0 or i >= entrants.size() or state != FIGHT:
+		return
+	var e = entrants[i]
+	if e["alive"] or float(e["throw_cd"]) > 0.0:
+		return
+	e["throw_cd"] = THROW_CD
+	var flat := Vector2(to.x, to.z)
+	if flat.length() > ISLAND_R:
+		flat = flat.normalized() * ISLAND_R
+	var from: Vector3 = e["slot"] + Vector3.UP * 1.9
+	var at := Vector3(flat.x, 0.0, flat.y)
 	var kind := randi() % 4
+	_throw(from, at, kind)
+	if net_mode == "host":
+		rpc("net_throw", from, at, kind)
+
+
+func _throw(from: Vector3, to: Vector3, kind: int) -> void:
 	var mesh: Mesh
 	var col := Color(0.95, 0.95, 0.93)
 	if kind == 0:      # caneca
@@ -527,6 +930,8 @@ func _update_thrown(delta: float) -> void:
 	var keep: Array = []
 	for t in thrown:
 		var node: MeshInstance3D = t["node"]
+		if not is_instance_valid(node):
+			continue
 		t["t"] = float(t["t"]) + delta
 		var k := float(t["t"]) / float(t["dur"])
 		if k < 1.0:
@@ -540,7 +945,7 @@ func _update_thrown(delta: float) -> void:
 			t["landed"] = true
 			var at: Vector3 = t["to"]
 			node.position = at + Vector3.UP * 0.1
-			if state == FIGHT:
+			if state == FIGHT and net_mode != "client":
 				for f in [fa, fb]:
 					if f == null or f.dead or f.immune > 0.0:
 						continue
@@ -570,7 +975,11 @@ func _mouse_on_island() -> Vector3:
 
 
 func _human_out() -> bool:
-	return entrants.size() > 0 and not entrants[human_i]["alive"]
+	return human_i >= 0 and human_i < entrants.size() and not entrants[human_i]["alive"]
+
+
+func _playing() -> bool:
+	return human_i >= 0 and (human_i == ia or human_i == ib)
 
 
 # ---------------------------------------------------------------- laco
@@ -580,39 +989,74 @@ func _unhandled_input(event: InputEvent) -> void:
 		var key: int = event.physical_keycode
 		if key == KEY_ESCAPE:
 			Engine.time_scale = 1.0
-			get_tree().change_scene_to_file("res://main.tscn")
+			if typing_ip:
+				typing_ip = false
+				ip_box.release_focus()
+				_setup_text()
+			elif net_mode != "local":
+				_leave_net("Sala fechada." if net_mode == "host" else "Voce saiu da sala.")
+			else:
+				get_tree().change_scene_to_file("res://main.tscn")
 			return
-		if state == SETUP:
+		if state == SETUP and net_mode != "client" and not typing_ip:
 			if key >= KEY_1 and key <= KEY_4:
 				size_i = key - KEY_1
-				_show_setup()
+				if net_mode == "host":
+					_send_lobby()
+				else:
+					_show_setup()
 			elif key == KEY_ENTER or key == KEY_KP_ENTER:
 				_start_tournament()
-		elif state == CHAMP and key == KEY_R:
-			_show_setup()
-		elif key == KEY_F and (state == FIGHT or state == INTRO or state == RESULT):
-			var playing: bool = ia >= 0 and (entrants[ia]["human"] or entrants[ib]["human"])
-			if not playing:
+			elif key == KEY_H and net_mode == "local":
+				_host()
+			elif key == KEY_C and net_mode == "local":
+				typing_ip = true
+				status = ""
+				ip_box.text = str(HudScript.load_config().get("last_ip", ""))
+				_setup_text()
+				ip_box.grab_focus()
+				ip_box.caret_column = ip_box.text.length()
+				get_viewport().set_input_as_handled()
+		elif state == CHAMP and key == KEY_R and net_mode != "client":
+			_back_to_lobby()
+		elif key == KEY_F and net_mode == "local" and (state == FIGHT or state == INTRO or state == RESULT):
+			if not _playing():
 				Engine.time_scale = 1.0 if Engine.time_scale > 1.0 else 3.0
+	if event is InputEventMouseMotion and fp_on and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		look_yaw = wrapf(look_yaw - event.relative.x * MOUSE_SENS, -PI, PI)
+		look_pitch = clampf(look_pitch - event.relative.y * MOUSE_SENS, -PITCH_MAX, PITCH_MAX)
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if state == FIGHT and _human_out() and throw_cd <= 0.0:
 			throw_cd = THROW_CD
-			var from: Vector3 = entrants[human_i]["slot"] + Vector3.UP * 1.9
-			_throw(from, _mouse_on_island())
+			if net_mode == "client":
+				rpc_id(1, "net_throw_req", _mouse_on_island())
+			else:
+				_host_throw(human_i, _mouse_on_island())
 
 
 func _physics_process(delta: float) -> void:
+	_net_pump()
 	state_t += delta
 	throw_cd = maxf(0.0, throw_cd - delta)
+	if state == SETUP:
+		return
 	_update_thrown(delta)
 	_animate_crowd(delta)
+	if net_mode == "client":
+		_client_tick(delta)
+		_update_hud()
+		return
+	for e in entrants:
+		e["throw_cd"] = maxf(0.0, float(e["throw_cd"]) - delta)
 	match state:
 		INTRO:
-			fa.model.animate(delta, "parado")
-			fb.model.animate(delta, "parado")
-			if state_t > 2.0:
-				state = FIGHT
-				_say("", "")
+			if fa != null and fb != null:
+				fa.model.animate(delta, "parado")
+				fb.model.animate(delta, "parado")
+				if state_t > 2.0:
+					_apply_fight()
+					if net_mode == "host":
+						rpc("net_fight")
 		FIGHT:
 			_fight(delta)
 		RESULT:
@@ -621,17 +1065,18 @@ func _physics_process(delta: float) -> void:
 					f.cmd = {"move": Vector2.ZERO, "punch": false, "parry": false, "sweep": false, "jump": false}
 					f.step(delta)
 			if state_t > 2.6:
-				fa.queue_free()
-				fb.queue_free()
-				fa = null
-				fb = null
-				entrants[ia]["crowd"].visible = true
-				entrants[ib]["crowd"].visible = true
-				ia = -1
-				ib = -1
 				_say("", "")
+				_drop_fighters()
 				_next_duel()
+	if net_mode == "host":
+		_host_send()
 	_update_hud()
+
+
+func _apply_fight() -> void:
+	state = FIGHT
+	state_t = 0.0
+	_say("", "")
 
 
 func _fight(delta: float) -> void:
@@ -644,12 +1089,28 @@ func _fight(delta: float) -> void:
 		r = lerpf(ISLAND_R, MIN_R, (fight_t - SHRINK_START) / (DUEL_TIME - SHRINK_START))
 	radius = r
 	_set_radius(r)
-	fa.cmd = _human_cmd() if entrants[ia]["human"] else _bot_cmd(fa, delta)
-	fb.cmd = _human_cmd() if entrants[ib]["human"] else _bot_cmd(fb, delta)
+	fa.parry_grace = _grace_for(ia)
+	fb.parry_grace = _grace_for(ib)
+	fa.cmd = _entrant_cmd(ia, fa, delta)
+	fb.cmd = _entrant_cmd(ib, fb, delta)
 	fa.step(delta)
 	fb.step(delta)
-	for f in [fa, fb]:
+	var fs := [fa, fb]
+	for k in 2:
+		var f = fs[k]
+		if debug_events:
+			for ev in f.events:
+				ev_log.append([k, str(ev)])
 		f.events.clear()
+		# golpe comecou: avisa os clientes na hora, sem esperar o proximo retrato
+		if f.state != seen.get(k, ""):
+			seen[k] = f.state
+			if f.state == "soco" or f.state == "rasteira" or f.state == "parry":
+				if debug_events:
+					ev_log.append([k, "inicio_" + f.state])
+				if net_mode == "host":
+					rpc("net_act", k, STATES.find(f.state))
+					snap_now = true
 		if f.global_position.y < FALL_Y and not f.dead:
 			f.dead = true
 			f.state = "ko"
@@ -661,16 +1122,14 @@ func _fight(delta: float) -> void:
 		bot_throw = randf_range(1.4, 2.8)
 		var outs: Array = []
 		for i in entrants.size():
-			if not entrants[i]["alive"] and not entrants[i]["human"]:
+			if not entrants[i]["alive"] and int(entrants[i]["peer"]) == 0:
 				outs.append(i)
 		if outs.size() > 0:
 			var who: int = outs[randi() % outs.size()]
 			var target = fa if randf() < 0.5 else fb
 			var jit := Vector3(randf_range(-1.6, 1.6), 0.0, randf_range(-1.6, 1.6))
-			var from: Vector3 = entrants[who]["slot"] + Vector3.UP * 1.9
-			var to: Vector3 = target.global_position + jit
-			to.y = 0.0
-			_throw(from, to)
+			entrants[who]["throw_cd"] = 0.0
+			_host_throw(who, target.global_position + jit)
 	if fa.dead or fb.dead:
 		end_wait += delta
 		if end_wait > 1.3:
@@ -715,16 +1174,34 @@ func _update_hud() -> void:
 	reticle.visible = out and state == FIGHT
 	if reticle.visible:
 		reticle.position = _mouse_on_island() + Vector3.UP * 0.03
-	var playing: bool = ia >= 0 and (entrants[ia]["human"] or entrants[ib]["human"])
-	if playing:
+	var online := net_mode != "local"
+	if _playing():
 		_keys("luta")
+	elif human_i < 0:
+		_keys("assiste" if online else "demo")
 	elif out:
-		_keys("fora")
+		_keys("fora_net" if online else "fora")
 	else:
-		_keys("espera")
+		_keys("espera_net" if online else "espera")
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	_net_pump()
+	var mine = null
+	if _playing() and state != SETUP and state != CHAMP:
+		mine = fa if human_i == ia else fb
+	var was := fp_on
+	fp_on = mine != null and is_instance_valid(mine)
+	if fp_on != was:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if fp_on else Input.MOUSE_MODE_VISIBLE
+		cam.fov = FP_FOV if fp_on else OVER_FOV
+		cross.visible = fp_on
+		if not fp_on:
+			cam.position = Vector3(0.0, 6.4, 9.6)
+	if fp_on:
+		_first_person(mine, delta)
+		return
+	# plateia: camera de cima enquadrando os dois
 	var mid := Vector3.ZERO
 	if fa != null and fb != null:
 		mid = (fa.global_position + fb.global_position) * 0.5
@@ -732,3 +1209,424 @@ func _process(_delta: float) -> void:
 	var want := mid * 0.6 + Vector3(0.0, 6.4, 9.6)
 	cam.position = cam.position.lerp(want, 0.06)
 	cam.look_at(mid * 0.75 + Vector3(0.0, 0.9, 0.0), Vector3.UP)
+
+
+# Camera nos olhos do proprio boneco. Ela acompanha a cabeca do modelo (entao desce junto
+# quando ele cai ou leva rasteira) e inclina um pouco quando ele esta tonto ou no chao.
+func _first_person(mine, delta: float) -> void:
+	if mine.puppet:
+		# no cliente o corpo vira junto com o mouse na hora, sem esperar o host
+		mine.rotation.y = look_yaw if test_keys == null else float(test_keys[2])
+	var head: Node3D = mine.model.head
+	var ahead := Vector3(sin(mine.rotation.y), 0.0, cos(mine.rotation.y)) * FP_AHEAD
+	var eye := head.global_position + ahead - Vector3.UP * FP_DROP
+	eye.y = maxf(eye.y, 0.3)
+	fp_eye = fp_eye.lerp(eye, clampf(delta * 22.0, 0.0, 1.0))
+	if fp_eye.distance_to(eye) > 2.0:
+		fp_eye = eye
+	var roll := 0.0
+	if mine.state == "atordoado":
+		roll = sin(Time.get_ticks_msec() * 0.012) * 0.07
+	elif mine.state == "caido" or mine.state == "ko":
+		roll = 0.3
+	fp_roll = lerpf(fp_roll, roll, clampf(delta * 10.0, 0.0, 1.0))
+	var yaw := look_yaw if test_keys == null else float(test_keys[2])
+	cam.position = fp_eye
+	cam.rotation = Vector3(look_pitch, yaw + PI, fp_roll)
+
+
+# ---------------------------------------------------------------- rede: sala
+
+func _host() -> void:
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(port, MAX_CLIENTS)
+	if err != OK:
+		status = "Nao deu pra abrir a porta %d (erro %d). Outro jogo aberto?" % [port, err]
+		_setup_text()
+		return
+	multiplayer.multiplayer_peer = peer
+	net_mode = "host"
+	status = ""
+	lobby = []
+	rtt.clear()
+	if not bots_only:
+		lobby.append({"peer": 1, "name": str(HudScript.saved_name())})
+	_send_lobby()
+
+
+func _on_ip_key(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
+		typing_ip = false
+		ip_box.release_focus()
+		ip_box.accept_event()
+		_setup_text()
+
+
+func _on_ip_submitted(text: String) -> void:
+	typing_ip = false
+	ip_box.release_focus()
+	_join(text)
+
+
+func _join(address: String) -> void:
+	var ip := address.strip_edges()
+	if ip == "":
+		ip = "127.0.0.1"
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(ip, port)
+	if err != OK:
+		status = "Endereco invalido: %s" % ip
+		_setup_text()
+		return
+	multiplayer.multiplayer_peer = peer
+	net_mode = "client"
+	lobby_names = []
+	status = "Conectando em %s..." % ip
+	if test_keys == null:
+		HudScript.save_config_value("last_ip", ip)
+	_setup_text()
+
+
+func _leave_net(msg: String) -> void:
+	multiplayer.multiplayer_peer = null
+	net_mode = "local"
+	lobby = []
+	lobby_names = []
+	lobby_playing = false
+	lag_q.clear()
+	rtt.clear()
+	status = msg
+	typing_ip = false
+	_show_setup()
+
+
+func _on_connected() -> void:
+	status = ""
+	rpc_id(1, "net_hello", str(HudScript.saved_name()), net_version_n)
+	_setup_text()
+
+
+func _on_connection_failed() -> void:
+	_leave_net("Nao consegui conectar. Confere o IP e se o host abriu a sala.")
+
+
+func _on_server_lost() -> void:
+	_leave_net("O host fechou a sala.")
+
+
+func _on_peer_connected(_id: int) -> void:
+	pass       # o cliente se apresenta com net_hello; so entra na sala depois disso
+
+
+func _on_peer_disconnected(id: int) -> void:
+	if net_mode != "host":
+		return
+	for i in lobby.size():
+		if int(lobby[i]["peer"]) == id:
+			lobby.remove_at(i)
+			break
+	rtt.erase(id)
+	# no meio do campeonato um robo assume o boneco de quem caiu
+	if peer_slot.has(id):
+		var k: int = peer_slot[id]
+		peer_slot.erase(id)
+		if k < entrants.size():
+			entrants[k]["peer"] = 0
+			if k < roster.size():
+				roster[k]["peer"] = 0
+			if k == ia or k == ib:
+				cards[0 if k == ia else 1]["name"].text = _tagged(k)
+			_update_list()
+			rpc("net_bot", k)
+	_send_lobby()
+
+
+func _send_lobby() -> void:
+	lobby_names = []
+	for l in lobby:
+		lobby_names.append(str(l["name"]))
+	lobby_seats = _seats()
+	lobby_playing = state != SETUP
+	if net_mode == "host":
+		for l in lobby:
+			if int(l["peer"]) != 1:
+				rpc_id(int(l["peer"]), "net_lobby", lobby_names, lobby_seats, lobby_playing)
+	_setup_text()
+
+
+func _back_to_lobby() -> void:
+	if net_mode == "host":
+		rpc("net_to_lobby")
+	_show_setup()
+	if net_mode == "host":
+		_send_lobby()
+
+
+# Teste de atraso: tudo que chega pela rede passa por aqui e espera debug_lag segundos.
+func _lagged(fn: Callable) -> void:
+	if debug_lag <= 0.0:
+		fn.call()
+	else:
+		lag_q.append([Time.get_ticks_msec() + int(debug_lag * 1000.0), fn])
+
+
+func _net_pump() -> void:
+	if lag_q.is_empty():
+		return
+	var now := Time.get_ticks_msec()
+	while lag_q.size() > 0 and int(lag_q[0][0]) <= now:
+		var item: Array = lag_q.pop_front()
+		var fn: Callable = item[1]
+		fn.call()
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_hello(player_name: String, version: int) -> void:
+	if net_mode != "host":
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if version != net_version_n:
+		rpc_id(id, "net_refuse", "Versao diferente da do host (host %d, voce %d). Atualize o jogo dos dois lados." % [net_version_n, version])
+		return
+	for l in lobby:
+		if int(l["peer"]) == id:
+			return
+	lobby.append({"peer": id, "name": str(HudScript.clean_name(player_name))})
+	_send_lobby()
+	if state != SETUP and state != CHAMP:
+		# campeonato andando: ele assiste e entra no proximo
+		var outs: Array = []
+		for i in entrants.size():
+			if not entrants[i]["alive"]:
+				outs.append(i)
+		var dl: Array = [ia, ib, duel_n, round_count] if fa != null else []
+		rpc_id(id, "net_start", roster, {"outs": outs, "duel": dl, "state": state})
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_refuse(msg: String) -> void:
+	if net_mode == "client":
+		_leave_net(msg)
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_lobby(names: Array, seats: int, playing: bool) -> void:
+	if net_mode != "client":
+		return
+	lobby_names = names
+	lobby_seats = seats
+	lobby_playing = playing
+	_setup_text()
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_to_lobby() -> void:
+	if net_mode == "client":
+		_lagged(_show_setup)
+
+
+# ---------------------------------------------------------------- rede: campeonato
+
+@rpc("authority", "call_remote", "reliable")
+func net_start(list: Array, sync: Dictionary) -> void:
+	if net_mode == "client":
+		_lagged(_build_tournament.bind(list, sync))
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_duel(a: int, b: int, n: int, count: int) -> void:
+	if net_mode == "client":
+		_lagged(_client_event.bind("duel", [a, b, n, count]))
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_fight() -> void:
+	if net_mode == "client":
+		_lagged(_client_event.bind("fight", []))
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_result(win: int, lose: int) -> void:
+	if net_mode == "client":
+		_lagged(_client_event.bind("result", [win, lose]))
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_champ(i: int) -> void:
+	if net_mode == "client":
+		_lagged(_client_event.bind("champ", [i]))
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_bot(i: int) -> void:
+	if net_mode == "client":
+		_lagged(_client_event.bind("bot", [i]))
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_act(k: int, state_id: int) -> void:
+	if net_mode == "client":
+		_lagged(_client_event.bind("act", [k, state_id]))
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_throw(from: Vector3, to: Vector3, kind: int) -> void:
+	if net_mode == "client":
+		_lagged(_client_event.bind("throw", [from, to, kind]))
+
+
+func _client_event(what: String, a: Array) -> void:
+	if entrants.is_empty() or state == SETUP:
+		return      # ainda na sala de espera (entrou com o carimbo na tela)
+	match what:
+		"duel":
+			_apply_duel(int(a[0]), int(a[1]), int(a[2]), int(a[3]))
+		"fight":
+			_apply_fight()
+		"result":
+			_apply_result(int(a[0]), int(a[1]))
+		"champ":
+			_apply_champion(int(a[0]))
+		"bot":
+			var k := int(a[0])
+			if k < entrants.size():
+				entrants[k]["peer"] = 0
+				if k == ia or k == ib:
+					cards[0 if k == ia else 1]["name"].text = _tagged(k)
+				_update_list()
+		"act":
+			var f = fa if int(a[0]) == 0 else fb
+			if f != null and int(a[1]) >= 0 and int(a[1]) < STATES.size():
+				f.net_act(STATES[int(a[1])])
+		"throw":
+			_throw(a[0], a[1], int(a[2]))
+
+
+# O cliente manda o que esta apertado e pra onde olha; o host guarda e usa no proximo passo.
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func net_cmd(mv: Vector2, bits: int, yaw: float) -> void:
+	if net_mode != "host":
+		return
+	_lagged(_host_cmd.bind(multiplayer.get_remote_sender_id(), mv, bits, yaw))
+
+
+func _host_cmd(id: int, mv: Vector2, bits: int, yaw: float) -> void:
+	if not peer_slot.has(id):
+		return
+	var k: int = peer_slot[id]
+	if k < entrants.size() and is_finite(yaw):
+		entrants[k]["net_move"] = mv.limit_length(1.0)
+		entrants[k]["net_held"] = bits & 15
+		entrants[k]["net_yaw"] = wrapf(yaw, -PI, PI)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_throw_req(to: Vector3) -> void:
+	if net_mode != "host":
+		return
+	_lagged(_host_throw_req.bind(multiplayer.get_remote_sender_id(), to))
+
+
+func _host_throw_req(id: int, to: Vector3) -> void:
+	if peer_slot.has(id):
+		_host_throw(int(peer_slot[id]), to)
+
+
+# Medida do atraso: o host manda a hora dele, o cliente devolve, o host ve quanto demorou.
+@rpc("authority", "call_remote", "unreliable")
+func net_ping(t: int) -> void:
+	if net_mode == "client":
+		_lagged(_client_pong.bind(t))
+
+
+func _client_pong(t: int) -> void:
+	if net_mode == "client":
+		rpc_id(1, "net_pong", t)
+
+
+@rpc("any_peer", "call_remote", "unreliable")
+func net_pong(t: int) -> void:
+	if net_mode != "host":
+		return
+	_lagged(_host_pong.bind(multiplayer.get_remote_sender_id(), t))
+
+
+func _host_pong(id: int, t: int) -> void:
+	var took := clampf(float(Time.get_ticks_msec() - t) / 1000.0, 0.0, 1.0)
+	rtt[id] = took if not rtt.has(id) else lerpf(float(rtt[id]), took, 0.3)
+
+
+func _host_send() -> void:
+	net_tick += 1
+	if net_tick % PING_EVERY == 0:
+		rpc("net_ping", Time.get_ticks_msec())
+	if fa == null or fb == null:
+		return
+	if net_tick % SNAP_EVERY == 0 or snap_now:
+		snap_now = false
+		var data := _encode()
+		snap_bytes = data.size()
+		rpc("net_snap", data)
+
+
+# Retrato: 6 bytes de cabecalho + 10 por lutador = 26 bytes.
+# Posicao em centimetros (s16), angulo em 1/256 de volta, tempo do golpe e vida em 1 byte.
+func _encode() -> PackedByteArray:
+	var b := PackedByteArray()
+	b.resize(26)
+	b[0] = state
+	b[1] = duel_n & 255
+	b.encode_u16(2, int(clampf(fight_t, 0.0, 600.0) * 100.0))
+	b.encode_u16(4, int(clampf(radius, 0.0, 60.0) * 1000.0))
+	var o := 6
+	for f in [fa, fb]:
+		var fl := maxi(0, STATES.find(f.state))
+		if f.is_on_floor():
+			fl |= 0x20
+		if f.dead:
+			fl |= 0x40
+		b[o] = fl
+		b.encode_s16(o + 1, clampi(roundi(f.position.x * 100.0), -32000, 32000))
+		b.encode_s16(o + 3, clampi(roundi(f.position.y * 100.0), -32000, 32000))
+		b.encode_s16(o + 5, clampi(roundi(f.position.z * 100.0), -32000, 32000))
+		b[o + 7] = roundi(wrapf(f.rotation.y, 0.0, TAU) / TAU * 256.0) & 255
+		b[o + 8] = clampi(int(f.st * 50.0), 0, 255)
+		b[o + 9] = clampi(roundi(f.hp * 2.0), 0, 255)
+		o += 10
+	return b
+
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func net_snap(data: PackedByteArray) -> void:
+	if net_mode == "client":
+		_lagged(_client_snap.bind(data))
+
+
+func _client_snap(b: PackedByteArray) -> void:
+	if state == SETUP or b.size() != 26 or fa == null or fb == null or int(b[1]) != (duel_n & 255):
+		return
+	snap_bytes = b.size()
+	snap_count += 1
+	fight_t = float(b.decode_u16(2)) / 100.0
+	radius = float(b.decode_u16(4)) / 1000.0
+	_set_radius(radius)
+	var now := Time.get_ticks_msec()
+	var dt := clampf(float(now - last_snap_ms) / 1000.0, 0.01, 0.2)
+	last_snap_ms = now
+	var o := 6
+	for f in [fa, fb]:
+		var fl := int(b[o])
+		var pos := Vector3(float(b.decode_s16(o + 1)), float(b.decode_s16(o + 3)), float(b.decode_s16(o + 5))) * 0.01
+		f.net_apply(STATES[mini(fl & 15, STATES.size() - 1)], pos, float(b[o + 7]) / 256.0 * TAU, float(b[o + 8]) / 50.0,
+			float(b[o + 9]) * 0.5, (fl & 0x20) != 0, (fl & 0x40) != 0, dt)
+		o += 10
+
+
+# Cliente: nao simula nada. Puxa os lutadores pro ultimo retrato e manda teclado e olhar.
+func _client_tick(delta: float) -> void:
+	for f in [fa, fb]:
+		if f != null:
+			f.puppet_step(delta)
+	if _playing() and state == FIGHT:
+		var keys := _read_keys()
+		rpc_id(1, "net_cmd", keys[0], int(keys[1]), float(keys[2]))

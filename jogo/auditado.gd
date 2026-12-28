@@ -60,6 +60,15 @@ var hop_phase := 0.0
 var clock := 0.0
 var pose := ""                 # pose forcada no fim ("torcida", "triste")
 var events: Array = []         # "soco", "usar", "apito": a partida le e limpa
+# marionete (cliente da rede): nao simula, so persegue o ultimo retrato que o host mandou
+var puppet := false
+var net_pos := Vector3.ZERO
+var net_yaw := 0.0
+var net_speed := 0.0
+var net_floor := true
+var net_rest := false          # o host avisou que ele esta parado no chao
+var net_fresh := true
+var moved := 0.0               # quanto o corpo saiu do lugar no ultimo passo (m)
 
 
 func setup(cfg: Dictionary, role_name: String) -> void:
@@ -138,6 +147,11 @@ func disguise_as(type: String) -> bool:
 		if swaps <= 0:
 			return false
 		swaps -= 1
+	_set_disguise(type)
+	return true
+
+
+func _set_disguise(type: String) -> void:
 	disguised_once = true
 	disguise = type
 	if prop_model != null:
@@ -148,7 +162,6 @@ func disguise_as(type: String) -> bool:
 	prop_root.rotation = Vector3.ZERO
 	_set_shape(Props.col_r(type), Props.size(type).y)
 	_show()
-	return true
 
 
 func undisguise() -> void:
@@ -221,12 +234,22 @@ func step(delta: float) -> void:
 		_:
 			if floor_now:
 				hv = hv.move_toward(Vector3.ZERO, 6.0 * delta)
-	velocity.x = hv.x
-	velocity.z = hv.z
-	velocity.y -= GRAV * delta
-	move_and_slide()
-	var turn := 7.0 if disguise != "" else 14.0
-	rotation.y = lerp_angle(rotation.y, atan2(facing.x, facing.z), clampf(delta * turn, 0.0, 1.0))
+	# Disfarcado e parado no chao: congela de vez, como um item de verdade. Sem isso o corpo
+	# se "desencostava" uns centimetros quando o auditor esbarrava nele, e isso entregava.
+	var before := position
+	if disguise != "" and state == "livre" and floor_now and want.length() < 0.01 and hv.length() < 0.01 and velocity.y <= 0.0 and reveal_t <= 0.0:
+		velocity = Vector3.ZERO
+	else:
+		velocity.x = hv.x
+		velocity.z = hv.z
+		velocity.y -= GRAV * delta
+		move_and_slide()
+	moved = position.distance_to(before)
+	# disfarcado so gira enquanto anda de verdade: parado ou empurrando parede, congela
+	# (item de verdade nao termina de virar nem gira no lugar)
+	if disguise == "" or dead or (want.length() > 0.1 and speed() > 0.05):
+		var turn := 7.0 if disguise != "" else 14.0
+		rotation.y = lerp_angle(rotation.y, atan2(facing.x, facing.z), clampf(delta * turn, 0.0, 1.0))
 	# anima pela velocidade de verdade: empurrar parede nao faz o disfarce pular no lugar
 	_animate(delta, floor_now, speed())
 
@@ -302,3 +325,82 @@ func _die() -> void:
 	collision_layer = 0
 	collision_mask = L_WORLD
 	_set_shape(0.32, 0.7)
+
+
+# ---------------------------------------------------------------- rede (cliente)
+
+func make_puppet() -> void:
+	puppet = true
+	collision_mask = 0
+	net_pos = position
+	net_yaw = rotation.y
+
+
+# Parado de verdade, do jeito que vai no retrato: no chao, sem andar, sem tremer.
+func at_rest() -> bool:
+	# pelo deslocamento de verdade, nao so pela velocidade: o corpo pode estar escorregando
+	# devagar pra se desencostar de um item
+	return is_on_floor() and moved < 0.0005 and speed() < 0.01 and wobble_t <= 0.0 and not dead
+
+
+# Aplica um retrato do host. flags: 128 vivo, 64 no chao, 32 revelado, 8 parado, 0..3 estado.
+func net_apply(flags: int, pos: Vector3, yaw: float, new_st: float, type: String, new_hp: float, new_swaps: int, cd: float, dt: float) -> void:
+	net_rest = (flags & 8) != 0
+	var flat := Vector2(pos.x - net_pos.x, pos.z - net_pos.z).length()
+	net_speed = 0.0 if net_rest else lerpf(net_speed, flat / maxf(dt, 0.001), 0.5)
+	net_pos = pos
+	net_yaw = yaw
+	net_floor = (flags & 64) != 0
+	var names := ["livre", "soco", "ko", "ko"]
+	var ns: String = names[flags & 3]
+	if ns != state or absf(new_st - st) > 0.25:
+		st = new_st
+	state = ns
+	hp = new_hp
+	swaps = new_swaps
+	whistle_cd = cd
+	reveal_t = 0.25 if (flags & 32) != 0 else 0.0
+	if type != disguise:
+		if type == "":
+			undisguise()
+		else:
+			_set_disguise(type)
+	if (flags & 128) == 0:
+		mark_dead()
+
+
+func mark_dead() -> void:
+	if dead:
+		return
+	dead = true
+	state = "ko"
+	collision_layer = 0
+
+
+func puppet_step(delta: float) -> void:
+	st += delta
+	clock += delta
+	wobble_t = maxf(0.0, wobble_t - delta)
+	reveal_t = maxf(0.0, reveal_t - delta)
+	var spd := net_speed
+	if net_fresh or position.distance_to(net_pos) > 3.0:
+		position = net_pos
+		rotation.y = net_yaw
+		net_fresh = false
+	elif net_rest:
+		# o host disse que parou: chega logo no lugar exato e dai nao mexe mais nem um fio
+		var d := position.distance_to(net_pos)
+		if d < 0.004:
+			position = net_pos
+			rotation.y = net_yaw
+			spd = 0.0
+		else:
+			position = position.move_toward(net_pos, maxf(3.0, d * 20.0) * delta)
+			rotation.y = lerp_angle(rotation.y, net_yaw, clampf(delta * 20.0, 0.0, 1.0))
+			spd = 0.7
+	else:
+		var k := 1.0 - exp(-delta * 18.0)
+		position = position.lerp(net_pos, k)
+		rotation.y = lerp_angle(rotation.y, net_yaw, k)
+	facing = Vector3(sin(rotation.y), 0.0, cos(rotation.y))
+	_animate(delta, net_floor, spd)

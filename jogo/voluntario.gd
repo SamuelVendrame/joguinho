@@ -416,3 +416,15 @@ func _apply() -> void:
 	arms[1].rotation = Vector3(cur["arm1_x"], 0.0, cur["arm1_z"])
 	elbows[0].rotation.x = cur["elb0"]
 	elbows[1].rotation.x = cur["elb1"]
+
+
+# Primeira pessoa: esconde a cabeca (com cabelo e rosto) e o pescoco do boneco de quem esta
+# jogando, pra nao taparem a camera. Bracos e corpo continuam aparecendo.
+func set_first_person(on: bool) -> void:
+	if head != null:
+		head.visible = not on
+	# o pescoco fica no tronco: e a unica peca dele acima da gola (y > 0.6)
+	if body != null:
+		for c in body.get_children():
+			if c is MeshInstance3D and c.position.y > 0.6 and absf(c.position.x) < 0.01:
+				c.visible = not on

@@ -5,6 +5,11 @@ extends Node3D
 # item de verdade custa vida ("dano ao patrimonio"), bater em gente disfarcada machuca.
 # O apito de auditoria faz todo escondido tremer e fazer barulho por um instante.
 # Boneco e regras do corpo em auditado.gd; itens em prophunt_props.gd.
+#
+# Rede (mesmo modelo da danca das cadeiras): o host simula tudo. Os clientes mandam o que
+# esta apertado + pra onde a camera olha, recebem retratos ~30 vezes por segundo e os
+# avisos importantes (comeco, caca, apito, acerto, dano, fim) por canal confiavel.
+# A sala vai inteira no aviso de comeco, entao e identica em todas as maquinas.
 
 const CharScript = preload("res://auditado.gd")
 const Props = preload("res://prophunt_props.gd")
@@ -30,6 +35,12 @@ const FLOAT_FAR := 16.0        # alem disso (m) o texto do acontecimento nao apa
 const CAM_MIN := 2.0           # a camera tenta nao ficar mais perto que isso
 const CAM_HIDE := 1.25         # mais perto que isso, o proprio boneco some pra nao tampar a tela
 const L_CAM := 8               # camada de colisao que so a camera enxerga
+const NET_VERSION := 1         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
+const NET_PORT := 24565        # a mesma porta da corrida e das cadeiras (o pessoal ja liberou)
+const MAX_CLIENTS := 15
+const SNAP_EVERY := 2          # um retrato a cada N passos de fisica (60 / 2 = 30 por segundo)
+const SNAP_HEAD := 8
+const SNAP_CHAR := 13
 const CELL := 0.5              # grade de caminho dos robos
 const GW := 48
 const GH := 36
@@ -66,7 +77,33 @@ var ai := {}
 var props: Array = []          # {type, node, vis, pos, r, rect, shake}
 var blocks: Array = []         # Rect2 (x, z) de estante, divisoria e pilar
 var grid: AStarGrid2D
-var prev := {"punch": false, "use": false, "whistle": false}
+var inputs := {}               # boneco -> {move, bits, yaw, held}: o que cada pessoa esta apertando
+var net_mode := "local"        # "local", "host" ou "client"
+var port := NET_PORT
+var net_version_n := NET_VERSION
+var lobby: Array = []          # host: {peer, name} de quem esta na sala (ele incluso)
+var lobby_names: Array = []
+var lobby_seats := 8
+var lobby_playing := false
+var lobby_mode := 0
+var status := ""
+var roster: Array = []         # {name, peer, cfg, role} da rodada
+var round_info := {}           # o aviso de comeco (lista + sala), guardado pra quem chega atrasado
+var peer_slot := {}            # host: peer -> indice em chars
+var hunter_mode := 0           # host: 0 = sorteio entre as pessoas (rodando a vez), 1 = so robos cacam
+var last_hunters: Array = []   # peers que cacaram na rodada passada
+var layout_hash := ""          # resumo da sala: tem que ser igual em todas as maquinas
+var net_tick := 0
+var snap_seq := 0
+var snap_bytes := 0
+var snap_count := 0
+var last_snap_clock := 0.0
+var clock := 0.0
+var debug_lag := 0.0           # teste: atrasa tudo que chega pela rede (s)
+var lag_q: Array = []
+var test_keys = null           # teste: [Vector2 no mundo, bits, yaw] no lugar do teclado
+var typing_ip := false
+var my_target := -1            # o que a minha mira marca agora: item = indice; boneco = 1000 + indice; -1 = nada
 var floaters: Array = []
 var rings: Array = []
 var pending_snd: Array = []
@@ -91,7 +128,20 @@ var l_cover_n: Label
 var setup_root: Control
 var size_boxes: Array = []
 var role_boxes: Array = []
+var role_labels: Array = []
+var role_caps: Array = []
 var l_setup_info: Label
+var l_role_info: Label
+var sizes_root: Control
+var role_root: Control
+var modes_root: Control
+var ip_root: Control
+var ip_box: LineEdit
+var f_sizes: Label
+var f_role: Label
+var f_head: Label
+var f_body: Label
+var f_status: Label
 var play_root: Control
 var timer_root: Control
 var status_root: Control
@@ -123,6 +173,11 @@ func _ready() -> void:
 	_build_sounds()
 	_build_world()
 	_build_hud()
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_lost)
 	_place_props()
 	_show_setup()
 
@@ -130,6 +185,9 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	Engine.time_scale = 1.0
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	# fecha a sala ao sair da cena, senao os outros modos nao conseguem abrir a deles depois
+	if net_mode != "local":
+		multiplayer.multiplayer_peer = null
 
 
 # ---------------------------------------------------------------- som
@@ -452,6 +510,53 @@ func _place_props() -> void:
 	_build_grid()
 
 
+# A sala em bytes (7 por item: tipo, x e z em cm, giro em 1/10000 rad). E isso que vai pros
+# clientes; o host tambem remonta a partir daqui, pra todo mundo ter os mesmos numeros.
+func _encode_layout() -> PackedByteArray:
+	var b := PackedByteArray()
+	b.resize(props.size() * 7)
+	var o := 0
+	for p in props:
+		var pp: Vector3 = p["pos"]
+		var node: Node3D = p["node"]
+		b[o] = maxi(0, Props.TYPES.find(p["type"]))
+		b.encode_s16(o + 1, roundi(pp.x * 100.0))
+		b.encode_s16(o + 3, roundi(pp.z * 100.0))
+		b.encode_s16(o + 5, roundi(wrapf(node.rotation.y, -PI, PI) * 10000.0))
+		o += 7
+	return b
+
+
+func _props_from(b: PackedByteArray) -> void:
+	for c in prop_root.get_children():
+		c.queue_free()
+	props.clear()
+	var o := 0
+	while o + 7 <= b.size():
+		var type: String = Props.TYPES[mini(int(b[o]), Props.TYPES.size() - 1)]
+		var pos := Vector2(float(b.decode_s16(o + 1)), float(b.decode_s16(o + 3))) * 0.01
+		var yaw := float(b.decode_s16(o + 5)) / 10000.0
+		var ext := _extents(Props.size(type), yaw)
+		_add_prop(type, pos, yaw, Rect2(pos.x - ext.x, pos.y - ext.y, ext.x * 2.0, ext.y * 2.0))
+		o += 7
+	if net_mode != "client":
+		_build_grid()
+	layout_hash = _layout_hash()
+
+
+# Resumo do que esta montado de verdade na cena (nao dos bytes que chegaram).
+func _layout_hash() -> String:
+	var a := PackedInt32Array()
+	for p in props:
+		var pp: Vector3 = p["pos"]
+		var node: Node3D = p["node"]
+		a.append(Props.TYPES.find(p["type"]))
+		a.append(roundi(node.position.x * 100.0))
+		a.append(roundi(pp.z * 100.0))
+		a.append(roundi(node.rotation.y * 10000.0))
+	return a.to_byte_array().hex_encode().md5_text().substr(0, 10)
+
+
 func _props_of(type: String) -> Array:
 	var out: Array = []
 	for p in props:
@@ -639,7 +744,7 @@ func _build_hud() -> void:
 	UI.hazard(cover_root, Vector2(0.0, 546.0), Vector2(1280.0, 14.0))
 	UI.panel(cover_root, Vector2(340.0, 196.0), Vector2(600.0, 330.0), "paper")
 	UI.hazard(cover_root, Vector2(342.0, 198.0), Vector2(596.0, 10.0))
-	UI.text(cover_root, "PROPOSTA 0733  -  AVISO AO AUDITOR", Vector2(370.0, 220.0), Vector2(540.0, 26.0), 17, UI.MUTED)
+	UI.text(cover_root, "SEU PAPEL NESTA RODADA: AUDITOR (CACADOR)", Vector2(370.0, 220.0), Vector2(540.0, 26.0), 17, UI.MUTED)
 	UI.text(cover_root, "AGUARDE NA PORTA", Vector2(370.0, 240.0), Vector2(540.0, 62.0), 50, UI.INK)
 	var cd := UI.text(cover_root, "Os itens estao sendo catalogados. E proibido olhar pra dentro do almoxarifado antes do fim da contagem.",
 		Vector2(370.0, 306.0), Vector2(540.0, 56.0), 19, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
@@ -671,35 +776,69 @@ func _build_hud() -> void:
 	stamp = UI.stamp(layer, Vector2(560.0, 150.0), 860.0)
 	keys_bar = UI.keys(layer, [])
 
-	# formulario da tela inicial
-	setup_root = Control.new()
-	setup_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(setup_root)
-	UI.panel(setup_root, Vector2(250.0, 110.0), Vector2(780.0, 480.0), "paper")
-	UI.hazard(setup_root, Vector2(252.0, 112.0), Vector2(776.0, 10.0))
-	UI.text(setup_root, "PROPOSTA 0733  -  EM HOMOLOGACAO", Vector2(280.0, 136.0), Vector2(720.0, 26.0), 17, UI.MUTED)
-	UI.text(setup_root, "AUDITORIA DE PATRIMONIO", Vector2(280.0, 154.0), Vector2(720.0, 64.0), 54, UI.INK)
-	var d := UI.text(setup_root, "Um auditor confere o almoxarifado no soco. Bater em item de verdade e dano ao patrimonio. Item que reclama nao consta no inventario: os outros voluntarios viram item e ficam quietos.",
-		Vector2(280.0, 220.0), Vector2(720.0, 60.0), 19, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
-	UI.wrap_text(d, Vector2(720.0, 60.0))
-	UI.text(setup_root, "VOLUNTARIOS", Vector2(280.0, 292.0), Vector2(300.0, 24.0), 16, UI.MUTED)
+	# formulario da tela inicial / sala de espera
+	var center := HORIZONTAL_ALIGNMENT_CENTER
+	setup_root = _group(layer)
+	UI.panel(setup_root, Vector2(230.0, 92.0), Vector2(820.0, 568.0), "paper")
+	UI.hazard(setup_root, Vector2(232.0, 94.0), Vector2(816.0, 10.0))
+	UI.text(setup_root, "PROPOSTA 0733  -  EM HOMOLOGACAO", Vector2(260.0, 116.0), Vector2(760.0, 26.0), 17, UI.MUTED)
+	UI.text(setup_root, "AUDITORIA DE PATRIMONIO", Vector2(260.0, 134.0), Vector2(760.0, 64.0), 54, UI.INK)
+	var d := UI.text(setup_root, "Um auditor confere o almoxarifado no soco. Bater em item de verdade e dano ao patrimonio. Os outros voluntarios viram item e ficam quietos; o apito de auditoria faz todo item irregular tremer.",
+		Vector2(260.0, 200.0), Vector2(760.0, 56.0), 18, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.wrap_text(d, Vector2(760.0, 56.0))
+	sizes_root = _group(setup_root)
+	f_sizes = UI.text(sizes_root, "VOLUNTARIOS", Vector2(260.0, 266.0), Vector2(760.0, 24.0), 16, UI.MUTED)
 	for i in SIZES.size():
-		var pos := Vector2(280.0 + float(i) * 112.0, 318.0)
-		var p := UI.panel(setup_root, pos, Vector2(100.0, 64.0), "line")
-		UI.text(setup_root, str(SIZES[i]), pos, Vector2(100.0, 64.0), 38, UI.INK, HORIZONTAL_ALIGNMENT_CENTER)
-		UI.text(setup_root, "tecla %d" % (i + 1), pos + Vector2(0.0, 66.0), Vector2(100.0, 20.0), 14, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER, false)
+		var pos := Vector2(260.0 + float(i) * 112.0, 292.0)
+		var p := UI.panel(sizes_root, pos, Vector2(100.0, 60.0), "line")
+		UI.text(sizes_root, str(SIZES[i]), pos, Vector2(100.0, 60.0), 36, UI.INK, center)
+		UI.text(sizes_root, "tecla %d" % (i + 1), pos + Vector2(0.0, 62.0), Vector2(100.0, 20.0), 14, UI.MUTED, center, false)
 		size_boxes.append(p)
-	l_setup_info = UI.text(setup_root, "", Vector2(744.0, 318.0), Vector2(260.0, 64.0), 19, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
-	UI.text(setup_root, "SEU PAPEL", Vector2(280.0, 418.0), Vector2(300.0, 24.0), 16, UI.MUTED)
-	var roles := [["CACADOR", "tecla C"], ["ESCONDIDO", "tecla E"]]
+	l_setup_info = UI.text(sizes_root, "", Vector2(724.0, 292.0), Vector2(300.0, 60.0), 18, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+	role_root = _group(setup_root)
+	f_role = UI.text(role_root, "SEU PAPEL", Vector2(260.0, 388.0), Vector2(760.0, 24.0), 16, UI.MUTED)
 	for i in 2:
-		var pos2 := Vector2(280.0 + float(i) * 224.0, 444.0)
-		var p2 := UI.panel(setup_root, pos2, Vector2(212.0, 64.0), "line")
-		UI.text(setup_root, str(roles[i][0]), pos2, Vector2(212.0, 64.0), 32, UI.INK, HORIZONTAL_ALIGNMENT_CENTER)
-		UI.text(setup_root, str(roles[i][1]), pos2 + Vector2(0.0, 66.0), Vector2(212.0, 20.0), 14, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER, false)
+		var pos2 := Vector2(260.0 + float(i) * 224.0, 414.0)
+		var p2 := UI.panel(role_root, pos2, Vector2(212.0, 56.0), "line")
+		role_labels.append(UI.text(role_root, "", pos2, Vector2(212.0, 56.0), 30, UI.INK, center))
+		role_caps.append(UI.text(role_root, "", pos2 + Vector2(0.0, 58.0), Vector2(212.0, 20.0), 14, UI.MUTED, center, false))
 		role_boxes.append(p2)
-	UI.text(setup_root, "Cacador: confere no soco e usa o apito.\nEscondido: vira item e nao se mexe.", Vector2(744.0, 444.0), Vector2(270.0, 64.0), 17, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
-	UI.text(setup_root, "O apito de auditoria faz todo item irregular tremer e fazer barulho por um instante.", Vector2(280.0, 546.0), Vector2(720.0, 26.0), 17, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+	l_role_info = UI.text(role_root, "", Vector2(724.0, 414.0), Vector2(300.0, 56.0), 17, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+	modes_root = _group(setup_root)
+	UI.text(modes_root, "COMO JOGAR", Vector2(260.0, 506.0), Vector2(760.0, 24.0), 16, UI.MUTED)
+	var modes := [["ENTER", "Sozinho com robos"], ["H", "Abrir sala (host)"], ["C", "Conectar numa sala"]]
+	for i in modes.size():
+		var pos3 := Vector2(260.0 + float(i) * 256.0, 532.0)
+		UI.panel(modes_root, pos3, Vector2(244.0, 56.0), "line")
+		var cw := 74.0 if i == 0 else 40.0
+		var cap := UI.panel(modes_root, pos3 + Vector2(10.0, 10.0), Vector2(cw, 36.0), "line")
+		cap.add_theme_stylebox_override("panel", UI.box(UI.INK, UI.INK, 2, 4))
+		UI.text(modes_root, str(modes[i][0]), pos3 + Vector2(10.0, 10.0), Vector2(cw, 36.0), 18, UI.PAPER, center)
+		UI.text(modes_root, str(modes[i][1]), pos3 + Vector2(cw + 20.0, 0.0), Vector2(224.0 - cw - 20.0, 56.0), 18, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, true)
+	f_head = UI.text(setup_root, "", Vector2(260.0, 266.0), Vector2(760.0, 30.0), 22, UI.INK)
+	f_body = UI.text(setup_root, "", Vector2(260.0, 300.0), Vector2(760.0, 100.0), 19, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.wrap_text(f_body, Vector2(760.0, 100.0))
+	f_status = UI.text(setup_root, "", Vector2(260.0, 600.0), Vector2(760.0, 50.0), 18, UI.RED)
+	UI.wrap_text(f_status, Vector2(760.0, 50.0))
+	ip_root = _group(setup_root)
+	ip_root.theme = UI.theme()
+	ip_box = LineEdit.new()
+	ip_box.position = Vector2(260.0, 380.0)
+	ip_box.size = Vector2(420.0, 50.0)
+	ip_box.placeholder_text = "IP do host"
+	ip_box.max_length = 60
+	ip_box.add_theme_color_override("font_color", UI.LIGHT)
+	ip_box.text_submitted.connect(_on_ip_submitted)
+	ip_box.gui_input.connect(_on_ip_key)
+	ip_root.add_child(ip_box)
+
+
+# Um no vazio pra esconder varias pecas do kit de uma vez.
+func _group(parent: Node) -> Control:
+	var c := Control.new()
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(c)
+	return c
 
 
 # Aviso na faixa de papel do alto da tela; some sozinho depois de `secs`.
@@ -724,7 +863,19 @@ func _keys(mode: String) -> void:
 	var items: Array = []
 	match mode:
 		"setup":
-			items = [["1 2 3 4", "quantos voluntarios"], ["TAB / C / E", "papel"], ["ENTER", "comeca"], ["ESC", "volta pro menu"]]
+			items = [["1 2 3 4", "quantos"], ["TAB", "papel"], ["ENTER", "joga sozinho"], ["H", "abre sala"], ["C", "conecta"], ["ESC", "volta pro menu"]]
+		"host":
+			items = [["1 2 3 4", "lugares"], ["TAB", "quem caca"], ["ENTER", "comeca"], ["ESC", "fecha a sala"]]
+		"client":
+			items = [["", "Aguardando o host."], ["ESC", "sai da sala"]]
+		"ip":
+			items = [["ENTER", "conecta"], ["ESC", "cancela"]]
+		"assiste":
+			items = [["", "Assistindo. Voce entra na proxima rodada."], ["CLIQUE", "troca quem voce assiste"], ["ESC", "sai da sala"]]
+		"fim_host":
+			items = [["R", "volta pra sala com todo mundo"], ["ESC", "fecha a sala"]]
+		"fim_client":
+			items = [["", "Aguardando o host voltar pra sala."], ["ESC", "sai da sala"]]
 		"cacador":
 			items = [["WASD", "anda"], ["MOUSE", "olha"], ["CLIQUE ESQ / J", "soco no item marcado"], ["CLIQUE DIR / Q", "apito"], ["ESPACO", "pulo"]]
 		"porta":
@@ -772,20 +923,97 @@ func _show_setup() -> void:
 	_say("", "", UI.INK, 0.0)
 	marker.visible = false
 	sheet["root"].visible = false
-	setup_root.visible = true
-	var n := _total()
-	var hc := _hunter_count(n)
-	l_round.text = "AUDITORIA  -  TREINO CONTRA ROBOS"
-	l_setup_info.text = "%d auditor%s e %d escondidos.\n2 auditores a partir de 7." % [hc, "es" if hc > 1 else "", n - hc]
-	for i in size_boxes.size():
-		var on: bool = i == size_i and total_override < 2
-		size_boxes[i].add_theme_stylebox_override("panel", UI.box(UI.WARN if on else Color(0, 0, 0, 0), UI.INK, 4 if on else 2, 3))
-	for i in role_boxes.size():
-		var on2: bool = i == role_i
-		role_boxes[i].add_theme_stylebox_override("panel", UI.box(UI.WARN if on2 else Color(0, 0, 0, 0), UI.INK, 4 if on2 else 2, 3))
-	_keys("setup")
+	end_head = ""
+	end_text = ""
 	cam.position = Vector3(10.6, 3.25, 8.0)
 	cam.look_at(Vector3(-2.0, 0.6, -2.5), Vector3.UP)
+	_setup_text()
+
+
+# Tela de espera: sozinho (joga com robos, abre sala ou conecta), host ou cliente.
+func _setup_text() -> void:
+	if state != SETUP:
+		return
+	setup_root.visible = true
+	f_status.text = status
+	ip_root.visible = typing_ip
+	sizes_root.visible = false
+	role_root.visible = false
+	modes_root.visible = false
+	f_head.position.y = 266.0
+	f_body.position.y = 300.0
+	f_head.text = ""
+	f_body.text = ""
+	var marked := size_i if total_override < 2 else -1
+	var role_mark := role_i
+	var n := _total()
+	if net_mode == "host":
+		n = _seats()
+		var hc := _hunter_count(n)
+		l_round.text = "SALA ABERTA  -  PORTA %d" % port
+		sizes_root.visible = true
+		role_root.visible = true
+		f_sizes.text = "LUGARES  (robos completando: %d)" % (n - lobby.size())
+		if n != SIZES[size_i]:
+			marked = -1
+			f_sizes.text = "LUGARES: %d  (tem mais gente que o escolhido; robos: 0)" % n
+		l_setup_info.text = "%d auditor%s e %d escondidos.\n2 auditores a partir de 7." % [hc, "es" if hc > 1 else "", n - hc]
+		f_role.text = "QUEM CACA  (TAB troca)"
+		role_labels[0].text = "SORTEIO"
+		role_labels[1].text = "SO ROBOS"
+		role_caps[0].text = "as pessoas se revezam"
+		role_caps[1].text = "todo mundo se esconde"
+		l_role_info.text = "O papel de cada um aparece\nquando a rodada comeca."
+		role_mark = hunter_mode
+		f_head.position.y = 500.0
+		f_body.position.y = 530.0
+		f_head.text = "NA SALA (%d)" % lobby_names.size()
+		f_body.text = "%s\nPasse seu IP (o do Radmin) pros amigos e aperte ENTER quando todos chegarem." % ", ".join(lobby_names)
+		_keys("host")
+	elif net_mode == "client":
+		l_round.text = "SALA DE ESPERA"
+		if lobby_names.is_empty():
+			f_head.text = "CONECTANDO..."
+			f_body.text = "Se demorar, confira o IP e se o host abriu a sala."
+		else:
+			f_head.text = "RODADA EM ANDAMENTO. VOCE ENTRA NA PROXIMA." if lobby_playing else "CONECTADO. AGUARDANDO O HOST COMECAR."
+			f_body.text = "Na sala (%d): %s\n\nLugares: %d (robos completam).  Quem caca: %s." % [lobby_names.size(), ", ".join(lobby_names), lobby_seats,
+				"sorteio entre as pessoas" if lobby_mode == 0 else "so robos"]
+		_keys("client")
+	elif typing_ip:
+		l_round.text = "CONECTAR NUMA SALA"
+		f_head.text = "CONECTAR NUMA SALA"
+		f_body.text = "Digite o IP do host (o do Radmin) e aperte ENTER."
+		_keys("ip")
+	else:
+		var hc2 := _hunter_count(n)
+		l_round.text = "AUDITORIA DE PATRIMONIO"
+		sizes_root.visible = true
+		role_root.visible = true
+		modes_root.visible = true
+		f_sizes.text = "VOLUNTARIOS"
+		l_setup_info.text = "%d auditor%s e %d escondidos.\n2 auditores a partir de 7." % [hc2, "es" if hc2 > 1 else "", n - hc2]
+		f_role.text = "SEU PAPEL (JOGANDO SOZINHO)  -  TAB troca"
+		role_labels[0].text = "CACADOR"
+		role_labels[1].text = "ESCONDIDO"
+		role_caps[0].text = "confere no soco, usa o apito"
+		role_caps[1].text = "vira item e nao se mexe"
+		l_role_info.text = "Em sala com amigos o host\nescolhe quem caca."
+		_keys("setup")
+	for i in size_boxes.size():
+		var on: bool = i == marked
+		size_boxes[i].add_theme_stylebox_override("panel", UI.box(UI.WARN if on else Color(0, 0, 0, 0), UI.INK, 4 if on else 2, 3))
+	for i in role_boxes.size():
+		var on2: bool = i == role_mark
+		role_boxes[i].add_theme_stylebox_override("panel", UI.box(UI.WARN if on2 else Color(0, 0, 0, 0), UI.INK, 4 if on2 else 2, 3))
+
+
+func _seats() -> int:
+	return mini(16, maxi(_total(), lobby.size()))
+
+
+func _my_id() -> int:
+	return 1 if net_mode == "local" else multiplayer.get_unique_id()
 
 
 # ---------------------------------------------------------------- rodada
@@ -798,7 +1026,78 @@ func _random_cfg(i: int) -> Dictionary:
 	}
 
 
+# Host (ou jogo sozinho): decide quem joga, quem caca e como e a sala; _build_round monta.
 func _start_round() -> void:
+	if net_mode == "client":
+		return
+	typing_ip = false
+	var humans: Array = []
+	if net_mode == "host":
+		humans = lobby.duplicate()
+	elif not bots_only:
+		humans.append({"peer": 1, "name": str(HudScript.saved_name())})
+	var n := mini(16, maxi(_total(), humans.size()))
+	var hc := _hunter_count(n)
+	# quem caca. Na sala: sorteio entre as pessoas, sem repetir quem cacou na rodada passada
+	# (se sobrar vaga de auditor, um robo completa). Sozinho: o papel escolhido na tela.
+	var hunt_peers: Array = []
+	if net_mode == "host":
+		if hunter_mode == 0:
+			var pool: Array = []
+			for h in humans:
+				if not last_hunters.has(int(h["peer"])):
+					pool.append(int(h["peer"]))
+			if humans.size() == 1:
+				pool = [int(humans[0]["peer"])] if randf() < 0.5 else []
+			pool.shuffle()
+			hunt_peers = pool.slice(0, hc)
+		last_hunters = hunt_peers.duplicate()
+	elif humans.size() > 0 and role_i == 0:
+		hunt_peers = [1]
+	var hum_h: Array = []
+	var hum_e: Array = []
+	for h in humans:
+		if hunt_peers.has(int(h["peer"])):
+			hum_h.append(h)
+		else:
+			hum_e.append(h)
+	while hum_e.size() > n - hc:      # mais gente que vaga de escondido: o resto caca
+		hum_h.append(hum_e.pop_back())
+	var names := NAMES.duplicate()
+	names.shuffle()
+	roster = []
+	for i in n:
+		var cfg := _random_cfg(i)
+		var is_h := i < hc
+		var src = null
+		if is_h and hum_h.size() > 0:
+			src = hum_h.pop_front()
+		elif not is_h and hum_e.size() > 0:
+			src = hum_e.pop_front()
+		var peer := 0
+		cfg["name"] = str(names[i % names.size()])
+		if src != null:
+			peer = int(src["peer"])
+			cfg["name"] = str(src["name"])
+		roster.append({"name": cfg["name"], "peer": peer, "cfg": cfg, "role": "cacador" if is_h else "escondido"})
+	_place_props()
+	round_info = {"roster": roster, "layout": _encode_layout()}
+	_build_round(round_info, {})
+	if net_mode == "host":
+		rpc("net_start", round_info, {})
+		_send_lobby()
+
+
+func _new_ai(c, i: int) -> Dictionary:
+	if c.role == "cacador":
+		return {"path": [], "pi": 0, "mode": "olha", "t": 0.5, "sus": null, "sus_pos": Vector3.ZERO, "sus_lost": 0.0, "hot": 0.0,
+			"watch": {}, "heard": {}, "ign": {}, "stuck_n": 0, "hint": null, "guess": null, "guess_t": 0.0, "punch_cd": 0.0, "see_t": 0.0, "repath": 0.0,
+			"chk_t": 0.0, "chk_pos": c.position, "stuck": false}
+	return {"path": [], "pi": 0, "phase": "escolhe", "t": randf_range(0.0, 1.2), "goal": null, "spot": c.position,
+		"chk_t": 0.0, "chk_pos": c.position, "stuck": false, "sound": HIDER_SOUNDS[i % HIDER_SOUNDS.size()], "pitch": 0.8 + 0.07 * float(i % 7)}
+
+
+func _clear_round() -> void:
 	for c in char_root.get_children():
 		c.queue_free()
 	for f in floaters:
@@ -813,61 +1112,70 @@ func _start_round() -> void:
 	hiders.clear()
 	hunter_cols.clear()
 	ai.clear()
+	inputs.clear()
+	peer_slot.clear()
 	me = null
+	hidden_char = null
 	found = 0
 	damages = 0
 	winner = ""
-	_place_props()
-	var n := _total()
-	var hc := _hunter_count(n)
-	var names := NAMES.duplicate()
-	names.shuffle()
+	net_tick = 0
+
+
+# Monta a rodada a partir do aviso de comeco. Roda igual no host e no cliente (no cliente
+# os bonecos sao marionetes). sync so vem pra quem entrou com a rodada andando.
+func _build_round(info: Dictionary, sync: Dictionary) -> void:
+	_clear_round()
+	round_info = info
+	roster = info["roster"]
+	_props_from(info["layout"])
+	var my_id := _my_id()
 	var used: Array = []
-	for i in n:
-		var is_hunter := i < hc
-		var cfg := _random_cfg(i)
-		cfg["name"] = names[i % names.size()]
+	for i in roster.size():
+		var r: Dictionary = roster[i]
+		var cfg: Dictionary = r["cfg"]
+		var peer := int(r["peer"])
+		var is_hunter: bool = str(r["role"]) == "cacador"
 		var c = CharScript.new()
 		char_root.add_child(c)
-		var human := false
-		if not bots_only:
-			human = (role_i == 0 and i == 0) or (role_i == 1 and i == hc)
-		if human:
-			cfg["name"] = str(HudScript.saved_name())
-			me = c
 		c.setup(cfg, "cacador" if is_hunter else "escondido")
-		c.human = human
+		c.human = peer != 0
+		if peer != 0:
+			peer_slot[peer] = i
+			if peer == my_id and not bots_only:
+				me = c
 		if is_hunter:
-			c.position = Vector3(-1.2 + 2.4 * float(i), 0.05, 6.6)
+			c.position = Vector3(-1.2 + 2.4 * float(hunters.size()), 0.05, 6.6)
 			c.frozen = true
 			hunters.append(c)
 			hunter_cols.append(cfg["wing"])
-			ai[c] = {"path": [], "pi": 0, "mode": "olha", "t": 0.5, "sus": null, "sus_pos": Vector3.ZERO, "sus_lost": 0.0, "hot": 0.0,
-				"watch": {}, "heard": {}, "ign": {}, "stuck_n": 0, "hint": null, "guess": null, "guess_t": 0.0, "punch_cd": 0.0, "see_t": 0.0, "repath": 0.0,
-				"chk_t": 0.0, "chk_pos": c.position, "stuck": false}
 		else:
-			var sp := Vector3.ZERO
-			for attempt in 60:
-				sp = _random_free_pos()
-				var ok := sp.z < 3.5
-				for u in used:
-					var up: Vector3 = u
-					if up.distance_to(sp) < 1.3:
-						ok = false
-				if ok:
-					break
-			used.append(sp)
+			var sp := Vector3(0.0, 0.0, -2.0)
+			if net_mode != "client":
+				for attempt in 60:
+					sp = _random_free_pos()
+					var ok := sp.z < 3.5
+					for u in used:
+						var up: Vector3 = u
+						if up.distance_to(sp) < 1.3:
+							ok = false
+					if ok:
+						break
+				used.append(sp)
 			c.position = sp + Vector3.UP * 0.05
 			c.facing = Vector3(0.0, 0.0, 1.0)
 			hiders.append(c)
-			ai[c] = {"path": [], "pi": 0, "phase": "escolhe", "t": randf_range(0.0, 1.2), "goal": null, "spot": c.position,
-				"chk_t": 0.0, "chk_pos": c.position, "stuck": false, "sound": HIDER_SOUNDS[i % HIDER_SOUNDS.size()], "pitch": 0.8 + 0.07 * float(i % 7)}
+		ai[c] = _new_ai(c, i)
+		inputs[c] = {"move": Vector2.ZERO, "bits": 0, "yaw": 0.0, "held": 0, "tgt": -1, "net_tgt": -1}
 		c.rotation.y = atan2(c.facing.x, c.facing.z)
+		if net_mode == "client":
+			c.make_puppet()
 		chars.append(c)
 	state = HIDE
 	state_t = 0.0
 	hunt_t = 0.0
 	spec_i = 0
+	keys_mode = ""
 	UI.set_stamp(stamp, "")
 	UI.set_banner(result, "", "")
 	_say("", "", UI.INK, 0.0)
@@ -875,7 +1183,6 @@ func _start_round() -> void:
 	sheet["root"].visible = true
 	l_round.text = "PROPOSTA 0733  -  AUDITORIA DE PATRIMONIO"
 	_hud_play(true)
-	_unhide()
 	cam_lift = 0.0
 	cam_d = cam_dist
 	for i in hunters.size():
@@ -886,19 +1193,53 @@ func _start_round() -> void:
 	var v = _view_char()
 	if v != null:
 		focus_s = v.position + Vector3.UP * 1.4
-	if not bots_only:
+	if not bots_only and test_keys == null:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if net_mode == "local" and not bots_only:
 		Engine.time_scale = 1.0
+	if not sync.is_empty() and int(sync["state"]) == HUNT:
+		_fx_caca()
+		_say("ASSISTINDO", "A rodada ja comecou. Voce entra na proxima.", UI.INK, 3.0)
+	elif me != null and me.role == "escondido":
+		_say("SEU PAPEL: ESCONDIDO", "Chegue num item, aperte E pra virar copia dele e fique parado.", UI.INK, 4.0)
+	elif me == null and net_mode == "client":
+		_say("ASSISTINDO", "Voce entra na proxima rodada.", UI.INK, 3.0)
 	_update_list()
 
 
 func _begin_hunt() -> void:
-	state = HUNT
-	state_t = 0.0
-	hunt_t = 0.0
 	for h in hunters:
 		h.frozen = false
 		h.whistle_cd = FIRST_WHISTLE
+	_emit("caca", {})
+
+
+# ---- avisos. So o host (ou o jogo sozinho) decide; _emit mostra aqui e manda pros clientes.
+
+func _emit(kind: String, a: Dictionary) -> void:
+	_apply_fx(kind, a)
+	if net_mode == "host":
+		rpc("net_fx", kind, a)
+
+
+func _apply_fx(kind: String, a: Dictionary) -> void:
+	match kind:
+		"caca":
+			_fx_caca()
+		"apito":
+			_fx_apito(a)
+		"acerto":
+			_fx_acerto(a)
+		"dano":
+			_fx_dano(a)
+		"fim":
+			_fx_fim(a)
+
+
+func _fx_caca() -> void:
+	state = HUNT
+	state_t = 0.0
+	hunt_t = 0.0
 	cover_root.visible = false
 	sheet["root"].visible = true
 	_say("AUDITORIA INICIADA", "Todo item sera conferido.")
@@ -927,10 +1268,18 @@ func _check_end() -> void:
 
 
 func _finish(who: String, reason: String) -> void:
+	_emit("fim", {"who": who, "reason": reason, "found": found, "damages": damages})
+
+
+func _fx_fim(a: Dictionary) -> void:
+	var who := str(a["who"])
 	winner = who
+	found = int(a["found"])
+	damages = int(a["damages"])
 	state = END
 	state_t = 0.0
-	Engine.time_scale = 1.0
+	if net_mode == "local":
+		Engine.time_scale = 1.0
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	cover_root.visible = false
 	sheet["root"].visible = true
@@ -949,12 +1298,12 @@ func _finish(who: String, reason: String) -> void:
 	end_head = "VITORIA DO AUDITOR" if who == "cacador" else "VITORIA DOS ESCONDIDOS"
 	if hunters.size() > 1 and who == "cacador":
 		end_head = "VITORIA DOS AUDITORES"
-	end_text = "%s\nItens irregulares encontrados: %d      Danos ao patrimonio: %d" % [reason, found, damages]
+	end_text = "%s\nItens irregulares encontrados: %d      Danos ao patrimonio: %d" % [str(a["reason"]), found, damages]
 	if me != null:
 		var won: bool = (me.role == "cacador") == (who == "cacador")
 		end_text += "\nVoce %s. Pena %s em 1 dia." % ["venceu" if won else "perdeu", "reduzida" if won else "acrescida"]
 	UI.set_banner(result, end_head, end_text)
-	_keys("fim")
+	_keys("fim" if net_mode == "local" else ("fim_host" if net_mode == "host" else "fim_client"))
 	_update_list()
 
 
@@ -968,8 +1317,14 @@ func _cam_forward() -> Vector3:
 	return Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
 
 
-func _human_cmd() -> Dictionary:
-	var out := _blank()
+# O que esta apertado agora: [direcao no mundo, bits, giro da camera, alvo marcado na tela].
+# bits: 1 soco, 2 usar (disfarce), 4 apito, 8 pulo. E isso que o cliente manda pro host;
+# quem transforma "apertado" em "acabou de apertar" e quem confere distancia e mira e o host.
+func _read_keys() -> Array:
+	if test_keys != null:
+		return test_keys
+	if typing_ip:
+		return [Vector2.ZERO, 0, cam_yaw, -1]
 	var mx := 0.0
 	var mf := 0.0
 	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
@@ -983,21 +1338,37 @@ func _human_cmd() -> Dictionary:
 	var fwd := _cam_forward()
 	var right := Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
 	var w := right * mx + fwd * mf
-	out["move"] = Vector2(w.x, w.z)
-	out["aim"] = fwd
-	out["jump"] = Input.is_physical_key_pressed(KEY_SPACE)
 	var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 	var lmb: bool = captured and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	var rmb: bool = captured and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-	var punch: bool = lmb or Input.is_physical_key_pressed(KEY_J)
-	var use: bool = lmb or Input.is_physical_key_pressed(KEY_E)
-	var whistle: bool = rmb or Input.is_physical_key_pressed(KEY_Q)
-	out["punch"] = punch and not prev["punch"]
-	out["use"] = use and not prev["use"]
-	out["whistle"] = whistle and not prev["whistle"]
-	prev["punch"] = punch
-	prev["use"] = use
-	prev["whistle"] = whistle
+	var bits := 0
+	if lmb or Input.is_physical_key_pressed(KEY_J):
+		bits |= 1
+	if lmb or Input.is_physical_key_pressed(KEY_E):
+		bits |= 2
+	if rmb or Input.is_physical_key_pressed(KEY_Q):
+		bits |= 4
+	if Input.is_physical_key_pressed(KEY_SPACE):
+		bits |= 8
+	return [Vector2(w.x, w.z), bits, cam_yaw, my_target]
+
+
+# Transforma o que a pessoa esta apertando no comando do boneco dela (roda no host).
+func _cmd_from(c, k: Array) -> Dictionary:
+	var out := _blank()
+	var io: Dictionary = inputs[c]
+	var bits := int(k[1])
+	var fresh := bits & ~int(io["held"])
+	io["held"] = bits
+	var mv: Vector2 = k[0]
+	var yaw := float(k[2])
+	io["tgt"] = int(k[3]) if k.size() > 3 else -1
+	out["move"] = mv.limit_length(1.0)
+	out["aim"] = Vector3(-sin(yaw), 0.0, -cos(yaw))
+	out["punch"] = (fresh & 1) != 0
+	out["use"] = (fresh & 2) != 0
+	out["whistle"] = (fresh & 4) != 0
+	out["jump"] = (bits & 8) != 0
 	return out
 
 
@@ -1422,11 +1793,43 @@ func _pick(from: Vector3, dir: Vector3, reach: float, who, with_chars: bool, min
 	return best
 
 
+# O alvo que a pessoa via marcado na tela dela, se ele for aceitavel daqui do host: tem que
+# existir e estar ao alcance a partir de onde o boneco esta DE VERDADE (com uma folga pro
+# atraso da rede). Fora disso devolve vazio e vale a mira calculada pelo host.
+func _claimed(c, reach: float, with_chars: bool) -> Dictionary:
+	if not inputs.has(c):
+		return {}
+	var io: Dictionary = inputs[c]
+	var code := int(io["tgt"])
+	if code < 0:
+		return {}
+	if code >= 1000:
+		var ci := code - 1000
+		if not with_chars or ci >= chars.size():
+			return {}
+		var t = chars[ci]
+		if t == c or t.dead or t.role != "escondido":
+			return {}
+		if _flat(t.global_position - c.global_position).length() - t.pick_r() > reach:
+			return {}
+		return {"char": t}
+	if code >= props.size():
+		return {}
+	var p: Dictionary = props[code]
+	var pp: Vector3 = p["pos"]
+	var pr: float = p["r"]
+	if _flat(pp - c.global_position).length() - pr > reach:
+		return {}
+	return {"prop": p}
+
+
 func _resolve_use(c) -> void:
 	var aim: Vector3 = c.cmd["aim"]
 	if aim.length() < 0.1:
 		aim = c.facing
-	var pk := _pick(c.global_position, aim.normalized(), USE_REACH, c, false, -0.3)
+	var pk := _claimed(c, USE_REACH + 0.6, false)
+	if pk.is_empty():
+		pk = _pick(c.global_position, aim.normalized(), USE_REACH, c, false, -0.3)
 	if pk.is_empty():
 		return
 	var p: Dictionary = pk["prop"]
@@ -1436,32 +1839,21 @@ func _resolve_use(c) -> void:
 
 
 func _resolve_punch(h) -> void:
-	var pk := _pick(h.global_position, h.facing, PUNCH_REACH, h, true, 0.3)
+	var pk := _claimed(h, PUNCH_REACH + 0.5, true)
+	if pk.is_empty():
+		pk = _pick(h.global_position, h.facing, PUNCH_REACH, h, true, 0.3)
 	if pk.is_empty():
 		return
 	if pk.has("char"):
 		var t = pk["char"]
 		if not t.receive_punch(h):
 			return
-		var at: Vector3 = t.global_position
-		_ring(at + Vector3.UP * 0.6, null, 0.0, Color(0.95, 0.2, 0.15), 0.3, 1.6)
 		if t.dead:
 			found += 1
 			h.heal(KILL_HEAL)
-			_play("grito", at, 0.9 + randf() * 0.3)
-			_float_text("ITEM BAIXADO", at + Vector3.UP * 2.0, Color(1.0, 0.85, 0.1))
-			_say("ITEM BAIXADO", "%s foi retirado do inventario pelo auditor %s." % [t.nome, h.nome], UI.INK, 2.4)
-			_update_list()
-		else:
-			_play("ai", at, 0.9 + randf() * 0.3)
-			_float_text("NAO CONSTA NO INVENTARIO!", at + Vector3.UP * 2.0, Color(1.0, 0.85, 0.1))
-			if t == me:
-				_say("VOCE FOI ENCONTRADO", "Corra: por uns segundos voce e mais rapido que o auditor.", UI.RED)
-			elif h == _view_char():
-				_say("NAO CONSTA!", "Item irregular localizado: nao esta no inventario. Confira de novo.")
-			if not t.human and ai.has(t):
-				var ta: Dictionary = ai[t]
-				ta["phase"] = "fuga"
+		elif not t.human and ai.has(t):
+			var ta: Dictionary = ai[t]
+			ta["phase"] = "fuga"
 		for o in hunters:
 			if not o.dead and not o.human and ai.has(o) and (o == h or _los(o, t)):
 				var oa: Dictionary = ai[o]
@@ -1470,27 +1862,65 @@ func _resolve_punch(h) -> void:
 				oa["sus_lost"] = 0.0
 				oa["hot"] = 4.0
 				oa["guess"] = null
+		_emit("acerto", {"h": chars.find(h), "t": chars.find(t), "dead": t.dead})
 	else:
 		var p: Dictionary = pk["prop"]
-		var pp: Vector3 = p["pos"]
-		p["shake"] = 0.35
 		damages += 1
 		h.damage(PROP_COST)
-		_play("bonk", pp, 0.9 + randf() * 0.25)
-		var top := Props.size(p["type"]).y
-		_float_text("-%d  DANO AO PATRIMONIO" % int(PROP_COST), pp + Vector3.UP * (top + 0.5), Color(0.95, 0.25, 0.2))
-		if h.dead:
-			_float_text("AUDITOR AFASTADO", h.global_position + Vector3.UP * 2.2, Color(0.95, 0.25, 0.2))
-			_say("AUDITOR AFASTADO", "%s causou dano demais ao patrimonio." % h.nome, UI.RED, 2.4)
-			_update_list()
+		_emit("dano", {"h": chars.find(h), "p": props.find(p), "dead": h.dead})
+
+
+func _fx_acerto(a: Dictionary) -> void:
+	var hi := int(a["h"])
+	var ti := int(a["t"])
+	if hi < 0 or ti < 0 or hi >= chars.size() or ti >= chars.size():
+		return
+	var h = chars[hi]
+	var t = chars[ti]
+	var at: Vector3 = t.global_position
+	_ring(at + Vector3.UP * 0.6, null, 0.0, Color(0.95, 0.2, 0.15), 0.3, 1.6)
+	if a["dead"]:
+		if net_mode == "client":
+			found += 1
+			t.mark_dead()
+		_play("grito", at, 0.9 + randf() * 0.3)
+		_float_text("ITEM BAIXADO", at + Vector3.UP * 2.0, Color(1.0, 0.85, 0.1))
+		_say("ITEM BAIXADO", "%s foi retirado do inventario pelo auditor %s." % [t.nome, h.nome], UI.INK, 2.4)
+		_update_list()
+	else:
+		_play("ai", at, 0.9 + randf() * 0.3)
+		_float_text("NAO CONSTA NO INVENTARIO!", at + Vector3.UP * 2.0, Color(1.0, 0.85, 0.1))
+		if t == me:
+			_say("VOCE FOI ENCONTRADO", "Corra: por uns segundos voce e mais rapido que o auditor.", UI.RED)
 		elif h == _view_char():
-			_say("DANO AO PATRIMONIO", "Era um item de verdade: -%d de vida do auditor." % int(PROP_COST), UI.RED, 1.4)
+			_say("NAO CONSTA!", "Item irregular localizado: nao esta no inventario. Confira de novo.")
+
+
+func _fx_dano(a: Dictionary) -> void:
+	var hi := int(a["h"])
+	var pi := int(a["p"])
+	if hi < 0 or pi < 0 or hi >= chars.size() or pi >= props.size():
+		return
+	var h = chars[hi]
+	var p: Dictionary = props[pi]
+	var pp: Vector3 = p["pos"]
+	p["shake"] = 0.35
+	if net_mode == "client":
+		damages += 1
+	_play("bonk", pp, 0.9 + randf() * 0.25)
+	var top := Props.size(p["type"]).y
+	_float_text("-%d  DANO AO PATRIMONIO" % int(PROP_COST), pp + Vector3.UP * (top + 0.5), Color(0.95, 0.25, 0.2))
+	if a["dead"]:
+		if net_mode == "client":
+			h.mark_dead()
+		_float_text("AUDITOR AFASTADO", h.global_position + Vector3.UP * 2.2, Color(0.95, 0.25, 0.2))
+		_say("AUDITOR AFASTADO", "%s causou dano demais ao patrimonio." % h.nome, UI.RED, 2.4)
+		_update_list()
+	elif h == _view_char():
+		_say("DANO AO PATRIMONIO", "Era um item de verdade: -%d de vida do auditor." % int(PROP_COST), UI.RED, 1.4)
 
 
 func _do_whistle(h) -> void:
-	_play("apito", h.global_position + Vector3.UP * 1.5)
-	_ring(h.global_position + Vector3.UP * 1.5, null, 0.0, Color(1.0, 1.0, 1.0), 0.3, 3.0)
-	_say("APITO DE AUDITORIA!", "Todo item irregular treme e faz barulho.", UI.INK, 1.6)
 	for o in hunters:
 		if o.human or not ai.has(o):
 			continue
@@ -1513,18 +1943,35 @@ func _do_whistle(h) -> void:
 			oa["hint"] = pickd
 			oa["guess"] = null
 			_new_waypoint(o, oa, pickd.global_position)
+	var list: Array = []
 	for x in hiders:
 		if x.dead:
 			continue
 		x.wobble_t = CharScript.WOBBLE_TIME
-		var delay := randf_range(0.05, 0.4)
-		var sname := "quack"
-		var pitch := 1.0
-		if ai.has(x):
-			var xa: Dictionary = ai[x]
-			sname = xa["sound"]
-			pitch = xa["pitch"]
-		pending_snd.append({"t": delay, "sound": sname, "char": x, "pitch": pitch})
+		var xa: Dictionary = ai[x]
+		list.append([chars.find(x), randf_range(0.05, 0.4), str(xa["sound"]), float(xa["pitch"])])
+	_emit("apito", {"h": chars.find(h), "list": list})
+
+
+# Apito em todas as telas: som e anel no auditor; cada escondido treme, faz barulho de onde
+# esta (som 3D) e ganha anel e "!" (so aparece pra quem tem visao dele).
+func _fx_apito(a: Dictionary) -> void:
+	var hi := int(a["h"])
+	if hi < 0 or hi >= chars.size():
+		return
+	var h = chars[hi]
+	_play("apito", h.global_position + Vector3.UP * 1.5)
+	_ring(h.global_position + Vector3.UP * 1.5, null, 0.0, Color(1.0, 1.0, 1.0), 0.3, 3.0)
+	_say("APITO DE AUDITORIA!", "Todo item irregular treme e faz barulho.", UI.INK, 1.6)
+	var list: Array = a["list"]
+	for it in list:
+		var xi := int(it[0])
+		if xi < 0 or xi >= chars.size():
+			continue
+		var x = chars[xi]
+		var delay := float(it[1])
+		x.wobble_t = CharScript.WOBBLE_TIME
+		pending_snd.append({"t": delay, "sound": str(it[2]), "char": x, "pitch": float(it[3])})
 		for k in 3:
 			_ring(Vector3.ZERO, x, delay + float(k) * 0.4, Color(1.0, 0.85, 0.1), 0.3, 1.5)
 		_alert_mark(x, delay)
@@ -1684,31 +2131,63 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_LEFT and (state == HIDE or state == HUNT):
 			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not bots_only:
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-			elif me != null and me.dead:
+			elif me == null or me.dead:
 				spec_i += 1
 	if event is InputEventKey and event.pressed and not event.echo:
 		var key: int = event.physical_keycode
 		if key == KEY_ESCAPE:
 			Engine.time_scale = 1.0
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-			get_tree().change_scene_to_file("res://main.tscn")
+			if typing_ip:
+				typing_ip = false
+				ip_box.release_focus()
+				_setup_text()
+			elif net_mode != "local":
+				_leave_net("Sala fechada." if net_mode == "host" else "Voce saiu da sala.")
+			else:
+				get_tree().change_scene_to_file("res://main.tscn")
 			return
-		if state == SETUP:
+		if state == SETUP and net_mode != "client" and not typing_ip:
 			if key >= KEY_1 and key <= KEY_4:
 				size_i = key - KEY_1
-				_show_setup()
-			elif key == KEY_TAB or key == KEY_C or key == KEY_E:
-				role_i = 1 - role_i if key == KEY_TAB else (0 if key == KEY_C else 1)
-				_show_setup()
+				if net_mode == "host":
+					_send_lobby()
+				else:
+					_setup_text()
+			elif key == KEY_TAB:
+				if net_mode == "host":
+					hunter_mode = 1 - hunter_mode
+					_send_lobby()
+				else:
+					role_i = 1 - role_i
+					_setup_text()
 			elif key == KEY_ENTER or key == KEY_KP_ENTER:
 				_start_round()
-		elif state == END and key == KEY_R:
-			_show_setup()
+			elif key == KEY_H and net_mode == "local":
+				_host()
+			elif key == KEY_C and net_mode == "local":
+				typing_ip = true
+				status = ""
+				ip_box.text = str(HudScript.load_config().get("last_ip", ""))
+				_setup_text()
+				ip_box.grab_focus()
+				ip_box.caret_column = ip_box.text.length()
+				get_viewport().set_input_as_handled()
+		elif state == END and key == KEY_R and net_mode != "client":
+			_back_to_lobby()
 
 
 func _physics_process(delta: float) -> void:
+	_net_pump()
 	state_t += delta
+	clock += delta
+	if state == SETUP:
+		return
 	_update_fx(delta)
+	if net_mode == "client":
+		_client_tick(delta)
+		_update_hud()
+		return
 	match state:
 		HIDE:
 			_tick_chars(delta)
@@ -1719,6 +2198,8 @@ func _physics_process(delta: float) -> void:
 			_check_end()
 		END:
 			_tick_chars(delta)
+	if net_mode == "host":
+		_host_send()
 	_update_hud()
 
 
@@ -1726,8 +2207,11 @@ func _tick_chars(delta: float) -> void:
 	for c in chars:
 		if state == END or c.dead:
 			c.cmd = _blank()
+		elif c == me:
+			c.cmd = _cmd_from(c, _read_keys())
 		elif c.human:
-			c.cmd = _human_cmd()
+			var io: Dictionary = inputs[c]
+			c.cmd = _cmd_from(c, [io["move"], io["bits"], io["yaw"], io["net_tgt"]])
 		elif c.role == "cacador":
 			c.cmd = _bot_hunter(c, delta)
 		else:
@@ -1790,6 +2274,7 @@ func _update_hud() -> void:
 	l_count.text = "ESCONDIDOS  %d / %d" % [_alive_hiders(), hiders.size()]
 	var hunter_view: bool = me != null and me.role == "cacador"
 	marker.visible = false
+	my_target = -1
 	var hint := ""
 	if state == HIDE:
 		var left := int(ceil(HIDE_TIME - state_t))
@@ -1804,7 +2289,7 @@ func _update_hud() -> void:
 		l_timer.text = "%d:%02d" % [int(tl) / 60, int(tl) % 60]
 		l_timer.add_theme_color_override("font_color", UI.PAPER if tl > 20.0 else UI.RED)
 	if me == null:
-		_keys("robos")
+		_keys("robos" if net_mode != "client" else "assiste")
 		_set_status("")
 	elif me.dead:
 		_keys("fora")
@@ -1856,10 +2341,12 @@ func _mark(pk: Dictionary) -> void:
 		var c = pk["char"]
 		pos = c.global_position
 		r = c.pick_r()
+		my_target = 1000 + chars.find(c)
 	else:
 		var p: Dictionary = pk["prop"]
 		pos = p["pos"]
 		r = p["r"]
+		my_target = props.find(p)
 	marker.visible = true
 	marker.position = Vector3(pos.x, 0.03, pos.z)
 	var rr := r + 0.25
@@ -1893,7 +2380,7 @@ func _process(delta: float) -> void:
 	var v = _view_char()
 	if v == null:
 		return
-	if me == null:
+	if me == null and bots_only:
 		cam_yaw = lerp_angle(cam_yaw, atan2(-v.facing.x, -v.facing.z), clampf(delta * 2.0, 0.0, 1.0))
 	var rid: RID = v.get_rid()
 	var head: Vector3 = v.global_position + Vector3.UP * (1.6 if v.disguise == "" else v.height() + 0.45)
@@ -1938,3 +2425,337 @@ func _process(delta: float) -> void:
 		_unhide()
 
 
+# ---------------------------------------------------------------- rede: sala
+
+func _host() -> void:
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(port, MAX_CLIENTS)
+	if err != OK:
+		status = "Nao deu pra abrir a porta %d (erro %d). Outro jogo aberto?" % [port, err]
+		_setup_text()
+		return
+	multiplayer.multiplayer_peer = peer
+	net_mode = "host"
+	status = ""
+	lobby = []
+	last_hunters = []
+	if not bots_only:
+		lobby.append({"peer": 1, "name": str(HudScript.saved_name())})
+	_send_lobby()
+
+
+func _on_ip_key(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and event.physical_keycode == KEY_ESCAPE:
+		typing_ip = false
+		ip_box.release_focus()
+		ip_box.accept_event()
+		_setup_text()
+
+
+func _on_ip_submitted(text: String) -> void:
+	typing_ip = false
+	ip_box.release_focus()
+	_join(text)
+
+
+func _join(address: String) -> void:
+	var ip := address.strip_edges()
+	if ip == "":
+		ip = "127.0.0.1"
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(ip, port)
+	if err != OK:
+		status = "Endereco invalido: %s" % ip
+		_setup_text()
+		return
+	multiplayer.multiplayer_peer = peer
+	net_mode = "client"
+	lobby_names = []
+	status = "Conectando em %s..." % ip
+	if test_keys == null:
+		HudScript.save_config_value("last_ip", ip)
+	_setup_text()
+
+
+func _leave_net(msg: String) -> void:
+	multiplayer.multiplayer_peer = null
+	net_mode = "local"
+	lobby = []
+	lobby_names = []
+	lobby_playing = false
+	lag_q.clear()
+	status = msg
+	typing_ip = false
+	_clear_round()
+	_show_setup()
+
+
+func _on_connected() -> void:
+	status = ""
+	rpc_id(1, "net_hello", str(HudScript.saved_name()), net_version_n)
+	_setup_text()
+
+
+func _on_connection_failed() -> void:
+	_leave_net("Nao consegui conectar. Confere o IP e se o host abriu a sala.")
+
+
+func _on_server_lost() -> void:
+	_leave_net("O host fechou a sala.")
+
+
+func _on_peer_connected(_id: int) -> void:
+	pass       # o cliente se apresenta com net_hello; so entra na sala depois disso
+
+
+func _on_peer_disconnected(id: int) -> void:
+	if net_mode != "host":
+		return
+	for i in lobby.size():
+		if int(lobby[i]["peer"]) == id:
+			lobby.remove_at(i)
+			break
+	# no meio da rodada um robo assume o boneco de quem caiu
+	if peer_slot.has(id):
+		var k: int = peer_slot[id]
+		peer_slot.erase(id)
+		if k < chars.size():
+			var c = chars[k]
+			c.human = false
+			var na := _new_ai(c, k)
+			if c.role == "escondido" and c.disguise != "":
+				na["phase"] = "parado"
+				na["t"] = randf_range(8.0, 20.0)
+			ai[c] = na
+			inputs[c] = {"move": Vector2.ZERO, "bits": 0, "yaw": 0.0, "held": 0, "tgt": -1, "net_tgt": -1}
+		if k < roster.size():
+			roster[k]["peer"] = 0
+	_send_lobby()
+
+
+func _send_lobby() -> void:
+	lobby_names = []
+	for l in lobby:
+		lobby_names.append(str(l["name"]))
+	lobby_seats = _seats()
+	lobby_playing = state != SETUP
+	lobby_mode = hunter_mode
+	if net_mode == "host":
+		for l in lobby:
+			if int(l["peer"]) != 1:
+				rpc_id(int(l["peer"]), "net_lobby", lobby_names, lobby_seats, lobby_playing, lobby_mode)
+	_setup_text()
+
+
+func _back_to_lobby() -> void:
+	if net_mode == "host":
+		rpc("net_to_lobby")
+	_clear_round()
+	_show_setup()
+	if net_mode == "host":
+		_send_lobby()
+
+
+func _client_to_lobby() -> void:
+	_clear_round()
+	_show_setup()
+
+
+# Teste de atraso: tudo que chega pela rede passa por aqui e espera debug_lag segundos.
+func _lagged(fn: Callable) -> void:
+	if debug_lag <= 0.0:
+		fn.call()
+	else:
+		lag_q.append([Time.get_ticks_msec() + int(debug_lag * 1000.0), fn])
+
+
+func _net_pump() -> void:
+	if lag_q.is_empty():
+		return
+	var now := Time.get_ticks_msec()
+	while lag_q.size() > 0 and int(lag_q[0][0]) <= now:
+		var item: Array = lag_q.pop_front()
+		var fn: Callable = item[1]
+		fn.call()
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func net_hello(player_name: String, version: int) -> void:
+	if net_mode != "host":
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if version != net_version_n:
+		rpc_id(id, "net_refuse", "Versao diferente da do host (host %d, voce %d). Atualize o jogo dos dois lados." % [net_version_n, version])
+		return
+	for l in lobby:
+		if int(l["peer"]) == id:
+			return
+	lobby.append({"peer": id, "name": str(HudScript.clean_name(player_name))})
+	_send_lobby()
+	if state == HIDE or state == HUNT:
+		# rodada andando: ele assiste e entra na proxima
+		rpc_id(id, "net_start", round_info, {"state": state})
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_refuse(msg: String) -> void:
+	if net_mode == "client":
+		_leave_net(msg)
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_lobby(names: Array, seats: int, playing: bool, mode: int) -> void:
+	if net_mode != "client":
+		return
+	lobby_names = names
+	lobby_seats = seats
+	lobby_playing = playing
+	lobby_mode = mode
+	_setup_text()
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_to_lobby() -> void:
+	if net_mode == "client":
+		_lagged(_client_to_lobby)
+
+
+# ---------------------------------------------------------------- rede: rodada
+
+@rpc("authority", "call_remote", "reliable")
+func net_start(info: Dictionary, sync: Dictionary) -> void:
+	if net_mode == "client":
+		_lagged(_build_round.bind(info, sync))
+
+
+@rpc("authority", "call_remote", "reliable")
+func net_fx(kind: String, a: Dictionary) -> void:
+	if net_mode == "client":
+		_lagged(_client_fx.bind(kind, a))
+
+
+func _client_fx(kind: String, a: Dictionary) -> void:
+	if chars.is_empty() or state == SETUP:
+		return      # ainda na sala de espera
+	_apply_fx(kind, a)
+
+
+# O cliente manda o que esta apertado, o giro da camera e o alvo marcado; o host guarda e usa no proximo passo.
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func net_cmd(mv: Vector2, bits: int, yaw: float, tgt: int) -> void:
+	if net_mode != "host":
+		return
+	_lagged(_host_cmd.bind(multiplayer.get_remote_sender_id(), mv, bits, yaw, tgt))
+
+
+func _host_cmd(id: int, mv: Vector2, bits: int, yaw: float, tgt: int) -> void:
+	if not peer_slot.has(id):
+		return
+	var k: int = peer_slot[id]
+	if k < chars.size() and is_finite(yaw) and mv.is_finite():
+		var io: Dictionary = inputs[chars[k]]
+		io["move"] = mv.limit_length(1.0)
+		io["bits"] = bits & 15
+		io["yaw"] = yaw
+		io["net_tgt"] = tgt
+
+
+func _host_send() -> void:
+	net_tick += 1
+	if net_tick % SNAP_EVERY == 0:
+		var data := _encode()
+		snap_bytes = data.size()
+		rpc("net_snap", data)
+
+
+# Retrato do estado: 8 bytes de cabecalho + 13 por boneco.
+# Posicao em centimetros (s16), giro em 1/65536 de volta, tempos e vida em 1 byte.
+func _encode() -> PackedByteArray:
+	var n := chars.size()
+	var b := PackedByteArray()
+	b.resize(SNAP_HEAD + n * SNAP_CHAR)
+	snap_seq = (snap_seq + 1) & 0xFFFF
+	b[0] = state
+	b[1] = n
+	b.encode_u16(2, int(clampf(state_t if state != HUNT else hunt_t, 0.0, 650.0) * 100.0))
+	b.encode_u16(4, snap_seq)
+	b[6] = clampi(found, 0, 255)
+	b[7] = clampi(damages, 0, 255)
+	var o := SNAP_HEAD
+	for c in chars:
+		var f := 0
+		if not c.dead:
+			f |= 128
+		if c.is_on_floor():
+			f |= 64
+		if c.reveal_t > 0.0:
+			f |= 32
+		if c.wobble_t > 0.0:
+			f |= 16
+		if c.at_rest():
+			f |= 8
+		f |= 2 if c.state == "ko" else (1 if c.state == "soco" else 0)
+		b[o] = f
+		b.encode_s16(o + 1, clampi(roundi(c.position.x * 100.0), -32000, 32000))
+		b.encode_s16(o + 3, clampi(roundi(c.position.y * 100.0), -32000, 32000))
+		b.encode_s16(o + 5, clampi(roundi(c.position.z * 100.0), -32000, 32000))
+		b.encode_u16(o + 7, roundi(wrapf(c.rotation.y, 0.0, TAU) / TAU * 65536.0) & 0xFFFF)
+		b[o + 9] = (Props.TYPES.find(c.disguise) + 1) | (clampi(c.swaps, 0, 3) << 4)
+		b[o + 10] = clampi(roundi(c.hp), 0, 255)
+		b[o + 11] = clampi(int(ceil(c.whistle_cd * 10.0)), 0, 255)
+		b[o + 12] = clampi(int(c.st * 50.0), 0, 255)
+		o += SNAP_CHAR
+	return b
+
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func net_snap(data: PackedByteArray) -> void:
+	if net_mode == "client":
+		_lagged(_client_snap.bind(data))
+
+
+func _client_snap(b: PackedByteArray) -> void:
+	if state == SETUP or b.size() < SNAP_HEAD:
+		return
+	var n := int(b[1])
+	if n != chars.size() or b.size() != SNAP_HEAD + n * SNAP_CHAR:
+		return
+	snap_bytes = b.size()
+	snap_count += 1
+	var t := float(b.decode_u16(2)) / 100.0
+	if int(b[0]) == state:
+		if state == HUNT:
+			hunt_t = t
+		elif state == HIDE:
+			state_t = t
+	found = int(b[6])
+	damages = int(b[7])
+	var dt := clampf(clock - last_snap_clock, 0.01, 0.2)
+	last_snap_clock = clock
+	var o := SNAP_HEAD
+	var was := "" if me == null else str(me.disguise)
+	for c in chars:
+		var f := int(b[o])
+		var pos := Vector3(float(b.decode_s16(o + 1)), float(b.decode_s16(o + 3)), float(b.decode_s16(o + 5))) * 0.01
+		var ti := (int(b[o + 9]) & 15) - 1
+		var type := "" if ti < 0 or ti >= Props.TYPES.size() else str(Props.TYPES[ti])
+		var was_dead: bool = c.dead
+		c.net_apply(f, pos, float(b.decode_u16(o + 7)) / 65536.0 * TAU, float(b[o + 12]) / 50.0, type,
+			float(b[o + 10]), (int(b[o + 9]) >> 4) & 3, float(b[o + 11]) / 10.0, dt)
+		if c.dead and not was_dead:
+			_update_list()
+		o += SNAP_CHAR
+	if me != null and me.disguise != was and me.disguise != "" and state != END:
+		_play("pop", me.global_position, 1.1)
+
+
+# Cliente: nao simula nada. Puxa os bonecos pro ultimo retrato e manda o teclado e a mira.
+func _client_tick(delta: float) -> void:
+	if state == HUNT:
+		hunt_t += delta
+	for c in chars:
+		c.puppet_step(delta)
+	if me != null and not me.dead and (state == HIDE or state == HUNT):
+		var k := _read_keys()
+		var mv: Vector2 = k[0]
+		rpc_id(1, "net_cmd", mv, int(k[1]), float(k[2]), int(k[3]) if k.size() > 3 else -1)
