@@ -11,6 +11,7 @@ const Props = preload("res://prophunt_props.gd")
 const Estilo = preload("res://estilo.gd")
 const HudScript = preload("res://hud.gd")
 const SoundsScript = preload("res://sounds.gd")
+const UI = preload("res://ui.gd")
 
 # ---- Numeros para brincar ----
 const ROOM_X := 12.0           # meia largura da sala (m)
@@ -25,6 +26,10 @@ const PUNCH_REACH := 1.0       # folga entre o auditor e a borda do item
 const USE_REACH := 2.0
 const BOT_NOTICE := 0.3       # chance do robo auditor reparar num item que tremeu na frente dele
 const BOT_HEAR := 0.45         # chance dele ir atras de um barulho que nao viu
+const FLOAT_FAR := 16.0        # alem disso (m) o texto do acontecimento nao aparece
+const CAM_MIN := 2.0           # a camera tenta nao ficar mais perto que isso
+const CAM_HIDE := 1.25         # mais perto que isso, o proprio boneco some pra nao tampar a tela
+const L_CAM := 8               # camada de colisao que so a camera enxerga
 const CELL := 0.5              # grade de caminho dos robos
 const GW := 48
 const GH := 36
@@ -69,6 +74,7 @@ var snd := {}
 var players3d: Array = []
 var next_pl := 0
 var found := 0
+var hunter_cols: Array = []
 var damages := 0
 
 var cam: Camera3D
@@ -80,23 +86,34 @@ var prop_root: Node3D
 var char_root: Node3D
 var marker: MeshInstance3D
 
-var cover: ColorRect
-var dim: ColorRect
-var l_cover: Label
-var l_big: Label
-var l_sub: Label
+var cover_root: Control
+var l_cover_n: Label
+var setup_root: Control
+var size_boxes: Array = []
+var role_boxes: Array = []
+var l_setup_info: Label
+var play_root: Control
+var timer_root: Control
+var status_root: Control
+var cards: Array = []
 var l_round: Label
 var l_timer: Label
 var l_count: Label
-var l_list: Label
-var l_help: Label
 var l_hint: Label
 var l_status: Label
-var l_flash: Label
-var l_stamp: Label
-var hp_backs: Array = []
-var hp_bars: Array = []
-var hp_names: Array = []
+var sheet := {}
+var banner := {}
+var result := {}
+var stamp := {}
+var keys_bar: Control
+var keys_mode := ""
+var say_big := ""              # ultimo aviso (os testes leem)
+var end_head := ""
+var end_text := ""
+var cam_lift := 0.0            # quanto a camera sobe pra desviar de obstaculo
+var cam_d := 3.9               # distancia de verdade da camera (suavizada)
+var cam_body: StaticBody3D
+var hidden_char = null         # boneco escondido por estar colado na camera
 var flash_t := 0.0
 
 
@@ -291,6 +308,12 @@ func _build_world() -> void:
 	_sign("PROIBIDO SE MEXER", Vector3(-ROOM_X + 0.02, 2.6, 2.0), PI / 2.0, 96, Color(0.7, 0.14, 0.1))
 	_sign("ITEM QUE RECLAMA\nNAO CONSTA NO INVENTARIO", Vector3(ROOM_X - 0.02, 2.6, 3.5), -PI / 2.0, 64, ink)
 
+	# parede invisivel so pra camera: por cima de estante e divisoria ela nao passa
+	# (senao a prateleira de cima tampava a tela e dava pra espiar por cima)
+	cam_body = StaticBody3D.new()
+	cam_body.collision_layer = L_CAM
+	cam_body.collision_mask = 0
+	add_child(cam_body)
 	# estantes: fazem os corredores
 	_shelf(body, Vector2(-8.0, -3.5), 6.0, false)
 	_shelf(body, Vector2(-4.5, -3.5), 6.0, false)
@@ -361,6 +384,7 @@ func _shelf(body: StaticBody3D, center: Vector2, length: float, along_x: bool) -
 		size = Vector3(depth, height, length)
 		rect = Rect2(center.x - depth * 0.5, center.y - length * 0.5, depth, length)
 	_solid(body, size, Vector3(center.x, height * 0.5, center.y))
+	_solid(cam_body, Vector3(size.x, WALL_H - height, size.z), Vector3(center.x, (WALL_H + height) * 0.5, center.y))
 	blocks.append(rect)
 
 
@@ -369,6 +393,7 @@ func _partition(body: StaticBody3D, rect: Rect2) -> void:
 	_vbox(self, Vector3(rect.size.x, 2.2, rect.size.y), Vector3(c.x, 1.1, c.y), Color(0.78, 0.76, 0.7), Estilo.W_PROP)
 	_vbox(self, Vector3(rect.size.x + 0.06, 0.1, rect.size.y + 0.06), Vector3(c.x, 2.25, c.y), Color(0.3, 0.32, 0.38), Estilo.W_CHAR)
 	_solid(body, Vector3(rect.size.x, 2.3, rect.size.y), Vector3(c.x, 1.15, c.y))
+	_solid(cam_body, Vector3(rect.size.x, WALL_H - 2.3, rect.size.y), Vector3(c.x, (WALL_H + 2.3) * 0.5, c.y))
 	blocks.append(rect)
 
 
@@ -596,79 +621,133 @@ func _random_free_pos() -> Vector3:
 
 # ---------------------------------------------------------------- tela
 
-func _label(layer: Node, text: String, pos: Vector2, size: Vector2, font: int, col: Color, align: HorizontalAlignment) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.position = pos
-	l.size = size
-	l.horizontal_alignment = align
-	l.add_theme_font_size_override("font_size", font)
-	l.add_theme_color_override("font_color", col)
-	l.add_theme_color_override("font_outline_color", Color(0.05, 0.05, 0.07))
-	l.add_theme_constant_override("outline_size", 8)
-	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(l)
-	return l
-
-
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
-	var white := Color(1, 1, 1)
-	var yellow := Color(0.95, 0.76, 0.11)
-	cover = ColorRect.new()
-	cover.color = Color(0.05, 0.06, 0.08)
-	cover.set_anchors_preset(Control.PRESET_FULL_RECT)
-	cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cover.visible = false
-	layer.add_child(cover)
-	dim = ColorRect.new()
-	dim.color = Color(0.05, 0.06, 0.08, 0.62)
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	dim.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(dim)
-	l_cover = _label(layer, "", Vector2(140.0, 250.0), Vector2(1000.0, 260.0), 30, white, HORIZONTAL_ALIGNMENT_CENTER)
+	# espera do auditor: tela tampada com um aviso de papel
+	cover_root = Control.new()
+	cover_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cover_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cover_root.visible = false
+	layer.add_child(cover_root)
+	var dark := ColorRect.new()
+	dark.color = Color(0.05, 0.055, 0.07)
+	dark.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cover_root.add_child(dark)
+	UI.hazard(cover_root, Vector2(0.0, 176.0), Vector2(1280.0, 14.0))
+	UI.hazard(cover_root, Vector2(0.0, 546.0), Vector2(1280.0, 14.0))
+	UI.panel(cover_root, Vector2(340.0, 196.0), Vector2(600.0, 330.0), "paper")
+	UI.hazard(cover_root, Vector2(342.0, 198.0), Vector2(596.0, 10.0))
+	UI.text(cover_root, "PROPOSTA 0733  -  AVISO AO AUDITOR", Vector2(370.0, 220.0), Vector2(540.0, 26.0), 17, UI.MUTED)
+	UI.text(cover_root, "AGUARDE NA PORTA", Vector2(370.0, 240.0), Vector2(540.0, 62.0), 50, UI.INK)
+	var cd := UI.text(cover_root, "Os itens estao sendo catalogados. E proibido olhar pra dentro do almoxarifado antes do fim da contagem.",
+		Vector2(370.0, 306.0), Vector2(540.0, 56.0), 19, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.wrap_text(cd, Vector2(540.0, 56.0))
+	UI.text(cover_root, "A AUDITORIA COMECA EM", Vector2(370.0, 380.0), Vector2(540.0, 24.0), 16, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER)
+	l_cover_n = UI.text(cover_root, "", Vector2(370.0, 400.0), Vector2(540.0, 110.0), 92, UI.INK, HORIZONTAL_ALIGNMENT_CENTER)
+
+	UI.hazard(layer, Vector2(0.0, 0.0), Vector2(1280.0, 8.0))
+	l_round = UI.chip(layer, "", Vector2(440.0, 22.0), Vector2(400.0, 30.0), 18, UI.WARN)
+	timer_root = Control.new()
+	timer_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(timer_root)
+	l_timer = UI.chip(timer_root, "", Vector2(585.0, 58.0), Vector2(110.0, 50.0), 36, UI.PAPER)
+	play_root = Control.new()
+	play_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(play_root)
 	for i in 2:
-		var y := 14.0 + float(i) * 54.0
-		hp_names.append(_label(layer, "", Vector2(40.0, y), Vector2(330.0, 28.0), 19, white, HORIZONTAL_ALIGNMENT_LEFT))
-		var back := ColorRect.new()
-		back.color = Color(0.08, 0.09, 0.11, 0.85)
-		back.position = Vector2(40.0, y + 28.0)
-		back.size = Vector2(330.0, 18.0)
-		layer.add_child(back)
-		hp_backs.append(back)
-		var bar := ColorRect.new()
-		bar.color = Color(0.3, 0.85, 0.45)
-		bar.position = Vector2(43.0, y + 31.0)
-		bar.size = Vector2(324.0, 12.0)
-		layer.add_child(bar)
-		hp_bars.append(bar)
-	l_round = _label(layer, "", Vector2(340.0, 8.0), Vector2(600.0, 30.0), 20, yellow, HORIZONTAL_ALIGNMENT_CENTER)
-	l_timer = _label(layer, "", Vector2(540.0, 34.0), Vector2(200.0, 50.0), 38, white, HORIZONTAL_ALIGNMENT_CENTER)
-	l_count = _label(layer, "", Vector2(860.0, 14.0), Vector2(396.0, 36.0), 24, white, HORIZONTAL_ALIGNMENT_RIGHT)
-	l_list = _label(layer, "", Vector2(1036.0, 60.0), Vector2(220.0, 480.0), 15, white, HORIZONTAL_ALIGNMENT_RIGHT)
-	l_flash = _label(layer, "", Vector2(240.0, 110.0), Vector2(800.0, 60.0), 40, yellow, HORIZONTAL_ALIGNMENT_CENTER)
-	l_big = _label(layer, "", Vector2(90.0, 200.0), Vector2(1100.0, 90.0), 58, white, HORIZONTAL_ALIGNMENT_CENTER)
-	l_sub = _label(layer, "", Vector2(140.0, 292.0), Vector2(1000.0, 280.0), 23, Color(0.9, 0.9, 0.86), HORIZONTAL_ALIGNMENT_CENTER)
-	l_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l_hint = _label(layer, "", Vector2(340.0, 500.0), Vector2(600.0, 34.0), 24, yellow, HORIZONTAL_ALIGNMENT_CENTER)
-	l_status = _label(layer, "", Vector2(240.0, 592.0), Vector2(800.0, 34.0), 22, white, HORIZONTAL_ALIGNMENT_CENTER)
-	l_help = _label(layer, "", Vector2(24.0, 672.0), Vector2(1232.0, 40.0), 17, Color(0.85, 0.86, 0.9), HORIZONTAL_ALIGNMENT_CENTER)
-	l_stamp = _label(layer, "", Vector2(90.0, 112.0), Vector2(900.0, 90.0), 48, Color(0.86, 0.14, 0.1), HORIZONTAL_ALIGNMENT_CENTER)
-	l_stamp.rotation = -0.06
+		cards.append(UI.card(play_root, Vector2(28.0, 24.0 + float(i) * 74.0), Vector2(290.0, 64.0), "", UI.ORANGE, true, false))
+	l_count = UI.chip(play_root, "", Vector2(972.0, 22.0), Vector2(280.0, 34.0), 20, UI.PAPER)
+	sheet = UI.sheet(layer, Vector2(1066.0, 68.0), Vector2(186.0, 460.0), "LISTA DE PRESENCA")
+	status_root = Control.new()
+	status_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(status_root)
+	l_status = UI.chip(status_root, "", Vector2(340.0, 632.0), Vector2(600.0, 34.0), 19, UI.WARN)
+	# dica colada na mira: unico texto solto em cima do 3D
+	l_hint = UI.text(layer, "", Vector2(340.0, 470.0), Vector2(600.0, 36.0), 24, UI.WARN, HORIZONTAL_ALIGNMENT_CENTER, true, 8)
+	banner = UI.banner(layer, 124.0, 640.0)
+	result = UI.banner(layer, 244.0, 820.0)
+	stamp = UI.stamp(layer, Vector2(560.0, 150.0), 860.0)
+	keys_bar = UI.keys(layer, [])
+
+	# formulario da tela inicial
+	setup_root = Control.new()
+	setup_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(setup_root)
+	UI.panel(setup_root, Vector2(250.0, 110.0), Vector2(780.0, 480.0), "paper")
+	UI.hazard(setup_root, Vector2(252.0, 112.0), Vector2(776.0, 10.0))
+	UI.text(setup_root, "PROPOSTA 0733  -  EM HOMOLOGACAO", Vector2(280.0, 136.0), Vector2(720.0, 26.0), 17, UI.MUTED)
+	UI.text(setup_root, "AUDITORIA DE PATRIMONIO", Vector2(280.0, 154.0), Vector2(720.0, 64.0), 54, UI.INK)
+	var d := UI.text(setup_root, "Um auditor confere o almoxarifado no soco. Bater em item de verdade e dano ao patrimonio. Item que reclama nao consta no inventario: os outros voluntarios viram item e ficam quietos.",
+		Vector2(280.0, 220.0), Vector2(720.0, 60.0), 19, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.wrap_text(d, Vector2(720.0, 60.0))
+	UI.text(setup_root, "VOLUNTARIOS", Vector2(280.0, 292.0), Vector2(300.0, 24.0), 16, UI.MUTED)
+	for i in SIZES.size():
+		var pos := Vector2(280.0 + float(i) * 112.0, 318.0)
+		var p := UI.panel(setup_root, pos, Vector2(100.0, 64.0), "line")
+		UI.text(setup_root, str(SIZES[i]), pos, Vector2(100.0, 64.0), 38, UI.INK, HORIZONTAL_ALIGNMENT_CENTER)
+		UI.text(setup_root, "tecla %d" % (i + 1), pos + Vector2(0.0, 66.0), Vector2(100.0, 20.0), 14, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER, false)
+		size_boxes.append(p)
+	l_setup_info = UI.text(setup_root, "", Vector2(744.0, 318.0), Vector2(260.0, 64.0), 19, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.text(setup_root, "SEU PAPEL", Vector2(280.0, 418.0), Vector2(300.0, 24.0), 16, UI.MUTED)
+	var roles := [["CACADOR", "tecla C"], ["ESCONDIDO", "tecla E"]]
+	for i in 2:
+		var pos2 := Vector2(280.0 + float(i) * 224.0, 444.0)
+		var p2 := UI.panel(setup_root, pos2, Vector2(212.0, 64.0), "line")
+		UI.text(setup_root, str(roles[i][0]), pos2, Vector2(212.0, 64.0), 32, UI.INK, HORIZONTAL_ALIGNMENT_CENTER)
+		UI.text(setup_root, str(roles[i][1]), pos2 + Vector2(0.0, 66.0), Vector2(212.0, 20.0), 14, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER, false)
+		role_boxes.append(p2)
+	UI.text(setup_root, "Cacador: confere no soco e usa o apito.\nEscondido: vira item e nao se mexe.", Vector2(744.0, 444.0), Vector2(270.0, 64.0), 17, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.text(setup_root, "O apito de auditoria faz todo item irregular tremer e fazer barulho por um instante.", Vector2(280.0, 546.0), Vector2(720.0, 26.0), 17, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+
+
+# Aviso na faixa de papel do alto da tela; some sozinho depois de `secs`.
+func _say(big: String, sub: String = "", col: Color = UI.INK, secs: float = 1.8) -> void:
+	say_big = big
+	UI.set_banner(banner, big, sub, col)
+	flash_t = secs
+
+
+func _set_status(txt: String, col: Color = UI.WARN) -> void:
+	status_root.visible = txt != ""
+	if l_status.text != txt:
+		l_status.text = txt
+		l_status.add_theme_color_override("font_color", col)
+
+
+# Tira de teclas do pe da tela. So remonta quando a situacao muda.
+func _keys(mode: String) -> void:
+	if mode == keys_mode:
+		return
+	keys_mode = mode
+	var items: Array = []
+	match mode:
+		"setup":
+			items = [["1 2 3 4", "quantos voluntarios"], ["TAB / C / E", "papel"], ["ENTER", "comeca"], ["ESC", "volta pro menu"]]
+		"cacador":
+			items = [["WASD", "anda"], ["MOUSE", "olha"], ["CLIQUE ESQ / J", "soco no item marcado"], ["CLIQUE DIR / Q", "apito"], ["ESPACO", "pulo"]]
+		"porta":
+			items = [["", "Aguardando a contagem dos itens."], ["ESC", "sai"]]
+		"escondido":
+			items = [["WASD", "anda"], ["MOUSE", "olha"], ["E / CLIQUE ESQ", "vira o item marcado"], ["ESPACO", "pulinho"], ["", "Parado = igual a um item"]]
+		"fora":
+			items = [["", "Voce saiu da rodada."], ["CLIQUE", "troca quem voce assiste"], ["MOUSE", "olha"], ["ESC", "sai"]]
+		"robos":
+			items = [["", "Rodada so de robos."], ["ESC", "sai"]]
+		"fim":
+			items = [["R", "joga de novo"], ["ESC", "volta pro menu"]]
+	UI.set_keys(keys_bar, items)
 
 
 func _hud_play(on: bool) -> void:
-	for i in 2:
-		var vis_on: bool = on and i < hunters.size()
-		hp_backs[i].visible = vis_on
-		hp_bars[i].visible = vis_on
-		hp_names[i].visible = vis_on
-	l_timer.visible = on
-	l_count.visible = on
-	l_list.visible = on
-	l_status.visible = on
-	l_hint.visible = on
+	play_root.visible = on
+	timer_root.visible = on
+	for i in cards.size():
+		cards[i]["root"].visible = on and i < hunters.size()
+	if not on:
+		_set_status("")
+		l_hint.text = ""
 
 
 func _total() -> int:
@@ -686,28 +765,27 @@ func _show_setup() -> void:
 	state_t = 0.0
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_hud_play(false)
-	cover.visible = false
-	dim.visible = true
-	l_cover.text = ""
-	l_flash.text = ""
-	l_stamp.text = ""
+	_unhide()
+	cover_root.visible = false
+	UI.set_stamp(stamp, "")
+	UI.set_banner(result, "", "")
+	_say("", "", UI.INK, 0.0)
 	marker.visible = false
+	sheet["root"].visible = false
+	setup_root.visible = true
 	var n := _total()
 	var hc := _hunter_count(n)
-	l_round.text = "PROPOSTA 0733 EM HOMOLOGACAO"
-	l_big.text = "AUDITORIA DE PATRIMONIO"
-	var role_txt := "[ CACADOR ]    escondido" if role_i == 0 else "cacador    [ ESCONDIDO ]"
-	l_sub.text = "Um auditor confere o almoxarifado no soco. Item que reclama nao consta no inventario.\n\nVoluntarios: %d  (%d auditor%s, %d escondidos)      teclas 1 2 3 4 = 4, 8, 12 ou 16\nSeu papel: %s      TAB troca\n\nENTER comeca      ESC volta pro menu" % [
-		n, hc, "es" if hc > 1 else "", n - hc, role_txt]
-	l_help.text = _help_text(role_i == 0)
+	l_round.text = "AUDITORIA  -  TREINO CONTRA ROBOS"
+	l_setup_info.text = "%d auditor%s e %d escondidos.\n2 auditores a partir de 7." % [hc, "es" if hc > 1 else "", n - hc]
+	for i in size_boxes.size():
+		var on: bool = i == size_i and total_override < 2
+		size_boxes[i].add_theme_stylebox_override("panel", UI.box(UI.WARN if on else Color(0, 0, 0, 0), UI.INK, 4 if on else 2, 3))
+	for i in role_boxes.size():
+		var on2: bool = i == role_i
+		role_boxes[i].add_theme_stylebox_override("panel", UI.box(UI.WARN if on2 else Color(0, 0, 0, 0), UI.INK, 4 if on2 else 2, 3))
+	_keys("setup")
 	cam.position = Vector3(10.6, 3.25, 8.0)
 	cam.look_at(Vector3(-2.0, 0.6, -2.5), Vector3.UP)
-
-
-func _help_text(hunter: bool) -> String:
-	if hunter:
-		return "CACADOR:  WASD anda  |  Mouse olha  |  Clique esquerdo: soco no item marcado  |  Clique direito ou Q: apito  |  Espaco: pulo"
-	return "ESCONDIDO:  WASD anda  |  Mouse olha  |  E ou clique esquerdo: virar o item marcado  |  Espaco: pulinho  |  Parado = invisivel"
 
 
 # ---------------------------------------------------------------- rodada
@@ -733,6 +811,7 @@ func _start_round() -> void:
 	chars.clear()
 	hunters.clear()
 	hiders.clear()
+	hunter_cols.clear()
 	ai.clear()
 	me = null
 	found = 0
@@ -762,6 +841,7 @@ func _start_round() -> void:
 			c.position = Vector3(-1.2 + 2.4 * float(i), 0.05, 6.6)
 			c.frozen = true
 			hunters.append(c)
+			hunter_cols.append(cfg["wing"])
 			ai[c] = {"path": [], "pi": 0, "mode": "olha", "t": 0.5, "sus": null, "sus_pos": Vector3.ZERO, "sus_lost": 0.0, "hot": 0.0,
 				"watch": {}, "heard": {}, "ign": {}, "stuck_n": 0, "hint": null, "guess": null, "guess_t": 0.0, "punch_cd": 0.0, "see_t": 0.0, "repath": 0.0,
 				"chk_t": 0.0, "chk_pos": c.position, "stuck": false}
@@ -788,12 +868,19 @@ func _start_round() -> void:
 	state_t = 0.0
 	hunt_t = 0.0
 	spec_i = 0
-	l_big.text = ""
-	l_sub.text = ""
-	l_stamp.text = ""
-	l_round.text = "PROPOSTA 0733 - AUDITORIA DE PATRIMONIO"
+	UI.set_stamp(stamp, "")
+	UI.set_banner(result, "", "")
+	_say("", "", UI.INK, 0.0)
+	setup_root.visible = false
+	sheet["root"].visible = true
+	l_round.text = "PROPOSTA 0733  -  AUDITORIA DE PATRIMONIO"
 	_hud_play(true)
-	dim.visible = false
+	_unhide()
+	cam_lift = 0.0
+	cam_d = cam_dist
+	for i in hunters.size():
+		if i < cards.size():
+			cards[i]["strip"].color = hunter_cols[i]
 	cam_yaw = 0.0
 	cam_pitch = 0.42
 	var v = _view_char()
@@ -812,9 +899,9 @@ func _begin_hunt() -> void:
 	for h in hunters:
 		h.frozen = false
 		h.whistle_cd = FIRST_WHISTLE
-	cover.visible = false
-	l_cover.text = ""
-	_flash("AUDITORIA INICIADA")
+	cover_root.visible = false
+	sheet["root"].visible = true
+	_say("AUDITORIA INICIADA", "Todo item sera conferido.")
 
 
 func _alive_hiders() -> int:
@@ -845,8 +932,8 @@ func _finish(who: String, reason: String) -> void:
 	state_t = 0.0
 	Engine.time_scale = 1.0
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	cover.visible = false
-	l_cover.text = ""
+	cover_root.visible = false
+	sheet["root"].visible = true
 	marker.visible = false
 	for h in hiders:
 		if not h.dead:
@@ -856,21 +943,18 @@ func _finish(who: String, reason: String) -> void:
 		if not h.dead:
 			h.pose = "torcida" if who == "cacador" else "triste"
 	_hud_play(false)
-	dim.visible = true
-	l_list.visible = true
-	l_flash.text = ""
-	l_round.text = "PROPOSTA 0733"
-	l_stamp.text = "APROVADO PARA USO NA POPULACAO"
-	var head := "VITORIA DO AUDITOR" if who == "cacador" else "VITORIA DOS ESCONDIDOS"
+	_say("", "", UI.INK, 0.0)
+	l_round.text = "PROPOSTA 0733  -  RESULTADO"
+	UI.set_stamp(stamp, "APROVADO PARA USO NA POPULACAO")
+	end_head = "VITORIA DO AUDITOR" if who == "cacador" else "VITORIA DOS ESCONDIDOS"
 	if hunters.size() > 1 and who == "cacador":
-		head = "VITORIA DOS AUDITORES"
-	l_big.text = head
-	var mine := ""
+		end_head = "VITORIA DOS AUDITORES"
+	end_text = "%s\nItens irregulares encontrados: %d      Danos ao patrimonio: %d" % [reason, found, damages]
 	if me != null:
 		var won: bool = (me.role == "cacador") == (who == "cacador")
-		mine = "\nVoce %s. Pena %s em 1 dia." % ["venceu" if won else "perdeu", "reduzida" if won else "acrescida"]
-	l_sub.text = "\n%s\nItens irregulares encontrados: %d      Danos ao patrimonio: %d%s\n\nR joga de novo      ESC volta pro menu" % [reason, found, damages, mine]
-	l_help.text = ""
+		end_text += "\nVoce %s. Pena %s em 1 dia." % ["venceu" if won else "perdeu", "reduzida" if won else "acrescida"]
+	UI.set_banner(result, end_head, end_text)
+	_keys("fim")
 	_update_list()
 
 
@@ -1365,11 +1449,16 @@ func _resolve_punch(h) -> void:
 			found += 1
 			h.heal(KILL_HEAL)
 			_play("grito", at, 0.9 + randf() * 0.3)
-			_float_text("%s: ITEM BAIXADO" % str(t.nome).to_upper(), at + Vector3.UP * 2.0, Color(1.0, 0.85, 0.1))
+			_float_text("ITEM BAIXADO", at + Vector3.UP * 2.0, Color(1.0, 0.85, 0.1))
+			_say("ITEM BAIXADO", "%s foi retirado do inventario pelo auditor %s." % [t.nome, h.nome], UI.INK, 2.4)
 			_update_list()
 		else:
 			_play("ai", at, 0.9 + randf() * 0.3)
 			_float_text("NAO CONSTA NO INVENTARIO!", at + Vector3.UP * 2.0, Color(1.0, 0.85, 0.1))
+			if t == me:
+				_say("VOCE FOI ENCONTRADO", "Corra: por uns segundos voce e mais rapido que o auditor.", UI.RED)
+			elif h == _view_char():
+				_say("NAO CONSTA!", "Item irregular localizado: nao esta no inventario. Confira de novo.")
 			if not t.human and ai.has(t):
 				var ta: Dictionary = ai[t]
 				ta["phase"] = "fuga"
@@ -1392,13 +1481,16 @@ func _resolve_punch(h) -> void:
 		_float_text("-%d  DANO AO PATRIMONIO" % int(PROP_COST), pp + Vector3.UP * (top + 0.5), Color(0.95, 0.25, 0.2))
 		if h.dead:
 			_float_text("AUDITOR AFASTADO", h.global_position + Vector3.UP * 2.2, Color(0.95, 0.25, 0.2))
+			_say("AUDITOR AFASTADO", "%s causou dano demais ao patrimonio." % h.nome, UI.RED, 2.4)
 			_update_list()
+		elif h == _view_char():
+			_say("DANO AO PATRIMONIO", "Era um item de verdade: -%d de vida do auditor." % int(PROP_COST), UI.RED, 1.4)
 
 
 func _do_whistle(h) -> void:
 	_play("apito", h.global_position + Vector3.UP * 1.5)
 	_ring(h.global_position + Vector3.UP * 1.5, null, 0.0, Color(1.0, 1.0, 1.0), 0.3, 3.0)
-	_flash("APITO DE AUDITORIA!")
+	_say("APITO DE AUDITORIA!", "Todo item irregular treme e faz barulho.", UI.INK, 1.6)
 	for o in hunters:
 		if o.human or not ai.has(o):
 			continue
@@ -1440,9 +1532,12 @@ func _do_whistle(h) -> void:
 
 # ---------------------------------------------------------------- efeitos
 
+# Texto que sobe no lugar do acontecimento. So aparece pra quem tem visao daquele ponto
+# (parede e estante tampam) e some com a distancia, pra nao entregar acao longe.
 func _float_text(text: String, at: Vector3, col: Color) -> void:
 	var l := Label3D.new()
 	l.text = text
+	l.font = UI.font(true)
 	l.font_size = 56
 	l.fixed_size = true
 	l.pixel_size = 0.00085
@@ -1452,11 +1547,11 @@ func _float_text(text: String, at: Vector3, col: Color) -> void:
 	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	l.no_depth_test = true
 	l.position = at
+	l.visible = false
 	add_child(l)
-	floaters.append({"node": l, "t": 0.0, "dur": 1.6, "follow": null})
+	floaters.append({"node": l, "t": 0.0, "dur": 1.6, "follow": null, "src": Vector3(at.x, minf(at.y, 1.2), at.z)})
 
 
-# "!" em cima de quem tremeu com o apito. So aparece pra quem tem visao (nao atravessa parede).
 func _alert_mark(who, delay: float) -> void:
 	var l := Label3D.new()
 	l.text = "!"
@@ -1492,11 +1587,6 @@ func _ring(at: Vector3, follow, delay: float, col: Color, r0: float, r1: float) 
 	rings.append({"node": mi, "mat": m, "t": -delay, "dur": 0.55, "follow": follow, "r0": r0, "r1": r1, "col": col})
 
 
-func _flash(text: String) -> void:
-	l_flash.text = text
-	flash_t = 1.6
-
-
 func _update_fx(delta: float) -> void:
 	var keep: Array = []
 	for f in floaters:
@@ -1507,12 +1597,22 @@ func _update_fx(delta: float) -> void:
 			continue
 		var k := float(f["t"]) / float(f["dur"])
 		var fw = f["follow"]
+		var see := 1.0
 		if fw == null:
 			l.position.y += delta * 0.7
+			var src: Vector3 = f["src"]
+			var cp := cam.global_position
+			var dist := cp.distance_to(src)
+			see = clampf((FLOAT_FAR - dist) / 6.0, 0.0, 1.0)
+			if see > 0.0:
+				var fq := PhysicsRayQueryParameters3D.create(cp, src, CharScript.L_WORLD)
+				if not get_world_3d().direct_space_state.intersect_ray(fq).is_empty():
+					see = 0.0
+			l.visible = see > 0.0
 		elif is_instance_valid(fw):
 			l.visible = not fw.dead
 			l.position = fw.global_position + Vector3.UP * (fw.height() + 0.45 + absf(sin(float(f["t"]) * 12.0)) * 0.12)
-		l.modulate.a = clampf((1.0 - k) * 3.0, 0.0, 1.0)
+		l.modulate.a = clampf((1.0 - k) * 3.0, 0.0, 1.0) * see
 		l.outline_modulate.a = l.modulate.a
 		if k >= 1.0:
 			l.queue_free()
@@ -1565,9 +1665,9 @@ func _update_fx(delta: float) -> void:
 			vis.rotation = Vector3.ZERO
 	if flash_t > 0.0:
 		flash_t -= delta
-		l_flash.modulate.a = clampf(flash_t * 2.0, 0.0, 1.0)
 		if flash_t <= 0.0:
-			l_flash.text = ""
+			say_big = ""
+			UI.set_banner(banner, "", "")
 
 
 # ---------------------------------------------------------------- laco
@@ -1668,67 +1768,70 @@ func _view_char():
 func _update_list() -> void:
 	var s := "AUDITORIA\n"
 	for h in hunters:
-		s += "%s%s%s\n" % ["x  " if h.dead else "", h.nome, " (voce)" if h == me else ""]
-	s += "\nVOLUNTARIOS\n"
+		s += "%s %s%s\n" % ["x" if h.dead else "  ", h.nome, "  (voce)" if h == me else ""]
+	s += "VOLUNTARIOS\n"
 	for h in hiders:
-		s += "%s%s%s\n" % ["x  " if h.dead else "", h.nome, " (voce)" if h == me else ""]
-	l_list.text = s
+		s += "%s %s%s\n" % ["x" if h.dead else "  ", h.nome, "  (voce)" if h == me else ""]
+	UI.set_sheet(sheet, s, 24.0)
 
 
 func _update_hud() -> void:
 	if state == SETUP or state == END:
 		return
 	for i in hunters.size():
-		if i >= 2:
+		if i >= cards.size():
 			break
 		var h = hunters[i]
-		hp_names[i].text = "AUDITOR %s%s" % [h.nome, "  (afastado)" if h.dead else ""]
-		hp_bars[i].size.x = 324.0 * h.hp / CharScript.HUNTER_HP
-		hp_bars[i].color = Color(0.3, 0.85, 0.45) if h.hp > 35.0 else Color(0.9, 0.25, 0.2)
+		var tag := "  (afastado)" if h.dead else ("  (voce)" if h == me else "")
+		var nm := "%s%s" % [h.nome, tag]
+		if cards[i]["name"].text != nm:
+			cards[i]["name"].text = nm
+		UI.set_bar(cards[i]["bar"], h.hp / CharScript.HUNTER_HP, UI.GREEN if h.hp > 35.0 else UI.RED)
 	l_count.text = "ESCONDIDOS  %d / %d" % [_alive_hiders(), hiders.size()]
 	var hunter_view: bool = me != null and me.role == "cacador"
 	marker.visible = false
-	l_hint.text = ""
+	var hint := ""
 	if state == HIDE:
 		var left := int(ceil(HIDE_TIME - state_t))
 		l_timer.text = "%d" % left
-		l_timer.add_theme_color_override("font_color", Color(0.95, 0.76, 0.11))
+		l_timer.add_theme_color_override("font_color", UI.WARN)
 		if hunter_view:
-			cover.visible = true
-			l_cover.text = "AGUARDE NA PORTA\n\nOs itens estao sendo catalogados.\nA auditoria comeca em %d" % left
-			l_status.text = ""
-		else:
-			l_status.text = "O auditor entra em %d s. Vire um item e fique parado." % left
+			cover_root.visible = true
+			sheet["root"].visible = false
+			l_cover_n.text = "%d" % left
 	else:
 		var tl := maxf(0.0, ROUND_TIME - hunt_t)
 		l_timer.text = "%d:%02d" % [int(tl) / 60, int(tl) % 60]
-		l_timer.add_theme_color_override("font_color", Color(1, 1, 1) if tl > 20.0 else Color(0.95, 0.3, 0.2))
+		l_timer.add_theme_color_override("font_color", UI.PAPER if tl > 20.0 else UI.RED)
 	if me == null:
-		l_help.text = "Rodada so de robos."
-		l_status.text = ""
-		return
-	if me.dead:
-		l_help.text = "Voce saiu da rodada. Clique troca de quem voce assiste  |  ESC sai"
-		l_status.text = "ITEM BAIXADO DO INVENTARIO" if me.role == "escondido" else "AFASTADO POR DANO AO PATRIMONIO"
-		return
-	l_help.text = _help_text(hunter_view)
-	if hunter_view:
-		if state == HUNT:
+		_keys("robos")
+		_set_status("")
+	elif me.dead:
+		_keys("fora")
+		var v = _view_char()
+		var who := "" if v == null or v == me else "   -   ASSISTINDO: %s" % str(v.nome).to_upper()
+		_set_status(("ITEM BAIXADO DO INVENTARIO" if me.role == "escondido" else "AFASTADO POR DANO AO PATRIMONIO") + who, UI.LIGHT)
+	elif hunter_view:
+		if state == HIDE:
+			_keys("porta")
+			_set_status("")
+		else:
+			_keys("cacador")
 			if me.whistle_cd <= 0.0:
-				l_status.text = "APITO PRONTO  (clique direito ou Q)"
+				_set_status("APITO PRONTO   -   CLIQUE DIREITO OU Q", UI.WARN)
 			else:
-				l_status.text = "Apito em %d s" % int(ceil(me.whistle_cd))
+				_set_status("APITO EM %d s" % int(ceil(me.whistle_cd)), UI.LIGHT)
 			var pk := _pick(me.global_position, _cam_forward(), PUNCH_REACH, me, true, 0.3)
 			_mark(pk)
 			if not pk.is_empty():
-				l_hint.text = "Clique: conferir no soco"
+				hint = "CLIQUE: CONFERIR NO SOCO"
 	else:
-		var hearts := ""
-		for i in int(me.hp):
-			hearts += "#"
-		var dz := "a pe" if me.disguise == "" else Props.nome(me.disguise)
-		if state == HUNT:
-			l_status.text = "Disfarce: %s   |   Trocas: %d   |   Vida: %s" % [dz, me.swaps, hearts]
+		_keys("escondido")
+		var dz := "A PE" if me.disguise == "" else Props.nome(me.disguise)
+		var st := "DISFARCE: %s   -   TROCAS: %d   -   VIDA: %d / %d" % [dz, me.swaps, int(me.hp), CharScript.HIDER_HP]
+		if state == HIDE:
+			st = "O AUDITOR ENTRA EM %d s   -   DISFARCE: %s" % [int(ceil(HIDE_TIME - state_t)), dz]
+		_set_status(st, UI.WARN if me.disguise == "" else UI.LIGHT)
 		var can: bool = not me.disguised_once or me.swaps > 0
 		if can:
 			var pk2 := _pick(me.global_position, _cam_forward(), USE_REACH, me, false, -0.3)
@@ -1737,9 +1840,11 @@ func _update_hud() -> void:
 				var type: String = p["type"]
 				if type != me.disguise:
 					_mark(pk2)
-					l_hint.text = "E: virar %s" % Props.nome(type)
+					hint = "E: VIRAR %s" % Props.nome(type)
 		if me.wobble_t > 0.0:
-			l_hint.text = "APITO! Voce tremeu e fez barulho."
+			hint = "APITO! VOCE TREMEU E FEZ BARULHO"
+	if l_hint.text != hint:
+		l_hint.text = hint
 
 
 func _mark(pk: Dictionary) -> void:
@@ -1761,6 +1866,27 @@ func _mark(pk: Dictionary) -> void:
 	marker.scale = Vector3(rr, 0.12, rr)
 
 
+func _unhide() -> void:
+	if hidden_char != null and is_instance_valid(hidden_char):
+		hidden_char.visible = true
+	hidden_char = null
+
+
+# Ate onde a camera pode ir nessa direcao sem entrar em parede, item ou gente.
+func _cam_room(from: Vector3, dir: Vector3, want: float, skip: RID) -> float:
+	var q := PhysicsRayQueryParameters3D.create(from, from + dir * (want + 0.3), CharScript.L_WORLD | CharScript.L_PROPS | CharScript.L_CHARS | L_CAM)
+	q.exclude = [skip]
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		return want
+	var hp: Vector3 = hit["position"]
+	return clampf(from.distance_to(hp) - 0.3, 0.25, want)
+
+
+func _cam_dir(pitch: float) -> Vector3:
+	return Vector3(sin(cam_yaw) * cos(pitch), sin(pitch), cos(cam_yaw) * cos(pitch))
+
+
 func _process(delta: float) -> void:
 	if state == SETUP:
 		return
@@ -1769,20 +1895,46 @@ func _process(delta: float) -> void:
 		return
 	if me == null:
 		cam_yaw = lerp_angle(cam_yaw, atan2(-v.facing.x, -v.facing.z), clampf(delta * 2.0, 0.0, 1.0))
-	var focus: Vector3 = v.global_position + Vector3.UP * (1.6 if v.disguise == "" else v.height() + 0.45)
+	var rid: RID = v.get_rid()
+	var head: Vector3 = v.global_position + Vector3.UP * (1.6 if v.disguise == "" else v.height() + 0.45)
 	if v.dead:
-		focus = v.global_position + Vector3.UP * 0.8
+		head = v.global_position + Vector3.UP * 0.8
+	var focus := head
 	if v.role == "cacador" and not v.dead:
-		focus += Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw)) * 0.65
+		# camera por cima do ombro; o ombro nao pode entrar na estante do lado
+		var side := Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
+		focus = head + side * minf(0.65, _cam_room(head, side, 0.65 + 0.2, rid) - 0.2)
 	focus_s = focus_s.lerp(focus, clampf(delta * 16.0, 0.0, 1.0))
-	var dir := Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch))
-	var dist := cam_dist
-	# a camera nao entra em parede, nem em item, nem em gente disfarcada (senao ela entregaria quem e falso)
-	var q := PhysicsRayQueryParameters3D.create(focus_s, focus_s + dir * (dist + 0.3), CharScript.L_WORLD | CharScript.L_PROPS | CharScript.L_CHARS)
-	q.exclude = [v.get_rid()]
-	var hit := get_world_3d().direct_space_state.intersect_ray(q)
-	if not hit.is_empty():
-		var hp: Vector3 = hit["position"]
-		dist = clampf(focus_s.distance_to(hp) - 0.3, 0.3, cam_dist)
-	cam.position = focus_s + dir * dist
+	# se atras esta apertado, a camera sobe (olha mais de cima) em vez de colar no boneco
+	var want_lift := 0.0
+	var best := -1.0
+	for lift in [0.0, 0.2, 0.4, 0.6]:
+		var p: float = minf(cam_pitch + lift, 1.4)
+		var room := _cam_room(focus_s, _cam_dir(p), cam_dist, rid)
+		if room >= minf(CAM_MIN, cam_dist):
+			want_lift = p - cam_pitch
+			best = room
+			break
+		if room > best + 0.15:
+			best = room
+			want_lift = p - cam_pitch
+	if best < CAM_HIDE:
+		want_lift = 0.0      # nao tem jeito: fica a visao de perto, reta, com o boneco escondido
+	cam_lift = lerpf(cam_lift, want_lift, clampf(delta * 7.0, 0.0, 1.0))
+	var dir := _cam_dir(minf(cam_pitch + cam_lift, 1.45))
+	var room_now := _cam_room(focus_s, dir, cam_dist, rid)
+	# encolhe na hora (nunca atravessa nada) e volta devagar
+	cam_d = room_now if room_now < cam_d else lerpf(cam_d, room_now, clampf(delta * 6.0, 0.0, 1.0))
+	cam.position = focus_s + dir * cam_d
 	cam.look_at(focus_s, Vector3.UP)
+	# colado demais: o proprio boneco some pra nao tampar a tela
+	var too_close: bool = cam_d < CAM_HIDE and state != END
+	if hidden_char != v:
+		_unhide()
+	if too_close:
+		v.visible = false
+		hidden_char = v
+	elif hidden_char == v and cam_d > CAM_HIDE + 0.25:
+		_unhide()
+
+

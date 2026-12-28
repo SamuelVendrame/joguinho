@@ -16,6 +16,7 @@ const VolScript = preload("res://voluntario.gd")
 const Estilo = preload("res://estilo.gd")
 const Modelo = preload("res://modelo.gd")
 const HudScript = preload("res://hud.gd")
+const UI = preload("res://ui.gd")
 const SoundsScript = preload("res://sounds.gd")
 
 # ---- Numeros para brincar ----
@@ -57,7 +58,6 @@ const C_LOCK := Color(0.95, 0.12, 0.1)
 const C_FREE := Color(0.15, 0.95, 0.3)
 const C_BUSY := Color(1.0, 0.8, 0.1)
 const C_SAFE := Color(0.2, 0.55, 1.0)
-const HELP_PLAY := "WASD anda  |  Clique esq. ou J: soco  |  Clique dir. ou K: parry  |  Shift ou L: rasteira  |  Espaco: pulo  |  Encoste numa cadeira de luz verde pra sentar"
 
 enum { SETUP, INTRO, MUSIC, STOP, DROP, RESULT, CHAMP }
 
@@ -114,22 +114,35 @@ var sfx_bank := {}
 var sfx_pool: Array = []
 var sfx_next := 0
 
-var l_big: Label
-var l_sub: Label
 var l_round: Label
 var l_phase: Label
 var l_hint: Label
 var l_count: Label
-var l_list: Label
-var l_help: Label
 var l_me: Label
 var l_you: Label
-var l_stamp: Label
-var l_status: Label
 var ip_box: LineEdit
+var play_root: Control         # tudo que so aparece com a partida rodando
+var hint_root: Control
+var me_root: Control
+var setup_root: Control
+var sizes_root: Control
+var modes_root: Control
+var ip_root: Control
+var f_sizes: Label
+var f_head: Label
+var f_body: Label
+var f_status: Label
+var size_boxes: Array = []
+var banner := {}
+var end_banner := {}
+var stamp := {}
+var sheet := {}
+var count_bar := {}
+var keys_bar: Control
+var keys_mode := ""
+var champ_text := ""           # o que esta escrito no resultado (os testes leem)
+var stamp_text := ""
 var eq: Array = []
-var count_back: ColorRect
-var count_bar: ColorRect
 var belt_bars: Array = []      # [fundo, barra] por voluntario
 
 
@@ -410,21 +423,6 @@ func _make_music() -> AudioStreamWAV:
 
 # ---------------------------------------------------------------- tela
 
-func _label(layer: Node, text: String, pos: Vector2, size: Vector2, font: int, col: Color, align: HorizontalAlignment) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.position = pos
-	l.size = size
-	l.horizontal_alignment = align
-	l.add_theme_font_size_override("font_size", font)
-	l.add_theme_color_override("font_color", col)
-	l.add_theme_color_override("font_outline_color", Color(0.05, 0.05, 0.07))
-	l.add_theme_constant_override("outline_size", 8)
-	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(l)
-	return l
-
-
 func _rect(layer: Node, pos: Vector2, size: Vector2, col: Color) -> ColorRect:
 	var r := ColorRect.new()
 	r.color = col
@@ -435,63 +433,139 @@ func _rect(layer: Node, pos: Vector2, size: Vector2, col: Color) -> ColorRect:
 	return r
 
 
+# Interface montada com o kit do jogo (ui.gd): papel, tarja, chapas escuras e carimbo.
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
-	var white := Color(1, 1, 1)
 	var center := HORIZONTAL_ALIGNMENT_CENTER
-	# barras de cinto e etiqueta "VOCE" ficam por baixo do resto
+	# barras de cinto e etiqueta "VOCE" seguem os bonecos, entao ficam por baixo do resto
 	for i in 16:
-		var back := _rect(layer, Vector2.ZERO, Vector2(58.0, 11.0), Color(0.05, 0.05, 0.07, 0.9))
-		var bar := _rect(layer, Vector2.ZERO, Vector2(54.0, 7.0), C_BUSY)
+		var back := _rect(layer, Vector2.ZERO, Vector2(66.0, 14.0), UI.INK)
+		var bar := _rect(layer, Vector2.ZERO, Vector2(60.0, 8.0), C_BUSY)
 		back.visible = false
 		bar.visible = false
 		belt_bars.append([back, bar])
-	l_you = _label(layer, "VOCE", Vector2.ZERO, Vector2(120.0, 26.0), 18, Color(1.0, 0.85, 0.2), center)
+	l_you = UI.text(layer, "VOCE", Vector2.ZERO, Vector2(120.0, 26.0), 19, UI.WARN, center, true, 7)
 	l_you.visible = false
-	l_round = _label(layer, "", Vector2(340.0, 6.0), Vector2(600.0, 28.0), 19, Color(0.95, 0.76, 0.11), center)
-	l_phase = _label(layer, "", Vector2(290.0, 30.0), Vector2(700.0, 54.0), 40, white, center)
-	l_hint = _label(layer, "", Vector2(240.0, 100.0), Vector2(800.0, 28.0), 18, Color(0.9, 0.9, 0.86), center)
+	UI.hazard(layer, Vector2(0.0, 0.0), Vector2(1280.0, 8.0))
+	l_round = UI.chip(layer, "", Vector2(440.0, 22.0), Vector2(400.0, 30.0), 18, UI.WARN)
+
+	play_root = _group(layer)
+	l_count = UI.chip(play_root, "", Vector2(28.0, 22.0), Vector2(250.0, 30.0), 16, UI.LIGHT)
+	l_phase = UI.chip(play_root, "", Vector2(410.0, 58.0), Vector2(460.0, 46.0), 30, UI.PAPER)
+	# equalizador dentro da chapa da fase: mexe so com a musica tocando
 	for i in 10:
-		var x := 316.0 + float(i) * 15.0 if i < 5 else 904.0 + float(i - 5) * 15.0
-		eq.append(_rect(layer, Vector2(x, 50.0), Vector2(11.0, 30.0), Color(0.55, 0.7, 1.0)))
-	count_back = _rect(layer, Vector2(438.0, 86.0), Vector2(404.0, 12.0), Color(0.05, 0.05, 0.07, 0.9))
-	count_bar = _rect(layer, Vector2(440.0, 88.0), Vector2(400.0, 8.0), C_FREE)
-	l_count = _label(layer, "", Vector2(24.0, 12.0), Vector2(300.0, 60.0), 20, white, HORIZONTAL_ALIGNMENT_LEFT)
-	l_big = _label(layer, "", Vector2(90.0, 200.0), Vector2(1100.0, 90.0), 60, white, center)
-	l_sub = _label(layer, "", Vector2(140.0, 290.0), Vector2(1000.0, 300.0), 24, Color(0.9, 0.9, 0.86), center)
-	l_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l_list = _label(layer, "", Vector2(1040.0, 110.0), Vector2(220.0, 480.0), 17, white, HORIZONTAL_ALIGNMENT_RIGHT)
-	l_me = _label(layer, "", Vector2(240.0, 628.0), Vector2(800.0, 34.0), 24, white, center)
-	l_help = _label(layer, "", Vector2(20.0, 684.0), Vector2(1240.0, 28.0), 15, Color(0.85, 0.86, 0.9), center)
-	l_stamp = _label(layer, "", Vector2(140.0, 70.0), Vector2(1000.0, 90.0), 54, Color(0.86, 0.14, 0.1), center)
-	l_stamp.pivot_offset = Vector2(500.0, 45.0)
-	l_stamp.rotation = -0.05
-	l_status = _label(layer, "", Vector2(140.0, 628.0), Vector2(1000.0, 50.0), 22, Color(1.0, 0.55, 0.3), center)
-	l_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		var x := 424.0 + float(i) * 10.0 if i < 5 else 810.0 + float(i - 5) * 10.0
+		eq.append(_rect(play_root, Vector2(x, 70.0), Vector2(6.0, 26.0), UI.WARN))
+	count_bar = UI.bar(play_root, Vector2(410.0, 108.0), Vector2(460.0, 16.0), UI.GREEN)
+	hint_root = _group(play_root)
+	l_hint = UI.chip(hint_root, "", Vector2(300.0, 130.0), Vector2(680.0, 26.0), 15, UI.LIGHT)
+	me_root = _group(play_root)
+	l_me = UI.chip(me_root, "", Vector2(360.0, 630.0), Vector2(560.0, 36.0), 20, UI.WARN)
+	sheet = UI.sheet(play_root, Vector2(1016.0, 22.0), Vector2(236.0, 400.0), "QUADRO DE PESSOAL")
+
+	banner = UI.banner(layer, 176.0, 700.0)
+	end_banner = UI.banner(layer, 556.0, 760.0)
+	stamp = UI.stamp(layer, Vector2(640.0, 150.0))
+	keys_bar = UI.keys(layer, [])
+
+	# formulario da tela inicial / sala de espera
+	setup_root = _group(layer)
+	UI.panel(setup_root, Vector2(230.0, 96.0), Vector2(820.0, 484.0), "paper")
+	UI.hazard(setup_root, Vector2(232.0, 98.0), Vector2(816.0, 10.0))
+	UI.text(setup_root, "PROPOSTA 0611  -  EM HOMOLOGACAO", Vector2(260.0, 122.0), Vector2(760.0, 26.0), 17, UI.MUTED)
+	UI.text(setup_root, "REDUCAO DE QUADRO", Vector2(260.0, 140.0), Vector2(760.0, 64.0), 54, UI.INK)
+	var d := UI.text(setup_root, "Ha sempre uma cadeira a menos que voluntarios. Com musica, as cadeiras ficam travadas (luz vermelha). Quando ela para, sente numa de luz verde e aguente 2 s ate o cinto fechar: antes disso um soco ou uma rasteira te arranca dali. Quem ficar em pe e desligado.",
+		Vector2(260.0, 206.0), Vector2(760.0, 78.0), 18, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.wrap_text(d, Vector2(760.0, 78.0))
+	sizes_root = _group(setup_root)
+	f_sizes = UI.text(sizes_root, "VOLUNTARIOS", Vector2(260.0, 292.0), Vector2(760.0, 24.0), 16, UI.MUTED)
+	for i in SIZES.size():
+		var pos := Vector2(260.0 + i * 112.0, 320.0)
+		var p := UI.panel(sizes_root, pos, Vector2(100.0, 60.0), "line")
+		UI.text(sizes_root, str(SIZES[i]), pos, Vector2(100.0, 60.0), 36, UI.INK, center)
+		UI.text(sizes_root, "tecla %d" % (i + 1), pos + Vector2(0.0, 62.0), Vector2(100.0, 20.0), 14, UI.MUTED, center, false)
+		size_boxes.append(p)
+	modes_root = _group(setup_root)
+	UI.text(modes_root, "COMO JOGAR", Vector2(260.0, 410.0), Vector2(760.0, 24.0), 16, UI.MUTED)
+	var modes := [["ENTER", "Sozinho com robos"], ["H", "Abrir sala (host)"], ["C", "Conectar numa sala"]]
+	for i in modes.size():
+		var pos2 := Vector2(260.0 + i * 256.0, 438.0)
+		UI.panel(modes_root, pos2, Vector2(244.0, 64.0), "line")
+		var cap := UI.panel(modes_root, pos2 + Vector2(10.0, 14.0), Vector2(74.0 if i == 0 else 40.0, 36.0), "line")
+		cap.add_theme_stylebox_override("panel", UI.box(UI.INK, UI.INK, 2, 4))
+		UI.text(modes_root, str(modes[i][0]), pos2 + Vector2(10.0, 14.0), Vector2(74.0 if i == 0 else 40.0, 36.0), 18, UI.PAPER, center)
+		UI.text(modes_root, str(modes[i][1]), pos2 + Vector2(94.0 if i == 0 else 60.0, 0.0), Vector2(150.0 if i == 0 else 180.0, 64.0), 18, UI.INK,
+			HORIZONTAL_ALIGNMENT_LEFT, true)
+	f_head = UI.text(setup_root, "", Vector2(260.0, 292.0), Vector2(760.0, 30.0), 22, UI.INK)
+	f_body = UI.text(setup_root, "", Vector2(260.0, 326.0), Vector2(760.0, 150.0), 19, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.wrap_text(f_body, Vector2(760.0, 150.0))
+	f_status = UI.text(setup_root, "", Vector2(260.0, 524.0), Vector2(760.0, 56.0), 18, UI.RED)
+	UI.wrap_text(f_status, Vector2(760.0, 56.0))
+	ip_root = _group(setup_root)
+	ip_root.theme = UI.theme()
 	ip_box = LineEdit.new()
-	ip_box.position = Vector2(440.0, 400.0)
-	ip_box.size = Vector2(400.0, 44.0)
-	ip_box.placeholder_text = "IP do host (ENTER conecta)"
-	ip_box.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ip_box.position = Vector2(260.0, 380.0)
+	ip_box.size = Vector2(420.0, 50.0)
+	ip_box.placeholder_text = "IP do host"
 	ip_box.max_length = 60
-	ip_box.add_theme_font_size_override("font_size", 22)
-	ip_box.visible = false
+	ip_box.add_theme_color_override("font_color", UI.LIGHT)
 	ip_box.text_submitted.connect(_on_ip_submitted)
 	ip_box.gui_input.connect(_on_ip_key)
-	layer.add_child(ip_box)
+	ip_root.add_child(ip_box)
+
+
+# Um no vazio pra poder esconder varias pecas do kit de uma vez (a chapa do kit devolve
+# so o texto, entao o fundo dela nao da pra esconder sozinho).
+func _group(parent: Node) -> Control:
+	var c := Control.new()
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(c)
+	return c
+
+
+func _say(big: String, sub: String = "", col: Color = UI.INK) -> void:
+	UI.set_banner(banner, big, sub, col)
+
+
+# Tira de controles no pe da tela. So remonta quando a situacao muda.
+func _keys(mode: String) -> void:
+	if mode == keys_mode:
+		return
+	keys_mode = mode
+	var items: Array = []
+	match mode:
+		"setup":
+			items = [["1 2 3 4", "quantos voluntarios"], ["ENTER", "joga sozinho"], ["H", "abre sala"], ["C", "conecta"], ["ESC", "volta pro menu"]]
+		"host":
+			items = [["1 2 3 4", "lugares"], ["ENTER", "comeca"], ["ESC", "fecha a sala"]]
+		"client":
+			items = [["", "Aguardando o host."], ["ESC", "sai da sala"]]
+		"ip":
+			items = [["ENTER", "conecta"], ["ESC", "cancela"]]
+		"jogo":
+			items = [["WASD", "anda"], ["CLIQUE ESQ / J", "soco"], ["CLIQUE DIR / K", "parry"], ["SHIFT / L", "rasteira"], ["ESPACO", "pulo"],
+				["", "Encoste numa cadeira verde pra sentar"]]
+		"fora_local":
+			items = [["CLIQUE", "joga um objeto na sala"], ["F", "acelera"], ["ESC", "sai"]]
+		"fora_net":
+			items = [["CLIQUE", "joga um objeto na sala"], ["ESC", "sai da sala"]]
+		"demo":
+			items = [["", "Demonstracao: so robos."], ["ESC", "sai"]]
+		"assiste":
+			items = [["", "Assistindo. Voce entra na proxima partida."], ["ESC", "sai da sala"]]
+		"fim_local":
+			items = [["R", "joga de novo"], ["ESC", "volta pro menu"]]
+		"fim_host":
+			items = [["R", "volta pra sala com todo mundo"], ["ESC", "fecha a sala"]]
+		"fim_client":
+			items = [["", "Aguardando o host voltar pra sala."], ["ESC", "sai da sala"]]
+	UI.set_keys(keys_bar, items)
 
 
 func _hud_play(on: bool) -> void:
-	l_phase.visible = on
-	l_hint.visible = on
-	l_count.visible = on
-	l_me.visible = on
+	play_root.visible = on
 	if not on:
-		for e in eq:
-			e.visible = false
-		count_back.visible = false
-		count_bar.visible = false
 		l_you.visible = false
 		for b in belt_bars:
 			b[0].visible = false
@@ -510,40 +584,65 @@ func _show_setup() -> void:
 		_build_room(_radius_for(n))
 	_hud_play(false)
 	reticle.visible = false
-	l_stamp.text = ""
-	l_sub.position.y = 290.0
-	l_round.text = "PROPOSTA 0611 EM HOMOLOGACAO"
-	l_big.text = "REDUCAO DE QUADRO"
-	l_help.text = HELP_PLAY
-	l_list.text = ""
+	UI.set_stamp(stamp, "")
+	stamp_text = ""
+	champ_text = ""
+	_say("", "")
+	UI.set_banner(end_banner, "", "")
 	_setup_text()
 
 
 # Tela de espera: sozinho (escolhe jogar com robos, abrir sala ou conectar), host ou cliente.
+# Tela de espera: sozinho (escolhe jogar com robos, abrir sala ou conectar), host ou cliente.
 func _setup_text() -> void:
 	if state != SETUP:
 		return
-	l_status.text = status
-	ip_box.visible = typing_ip
+	setup_root.visible = true
+	f_status.text = status
+	ip_root.visible = typing_ip
+	modes_root.visible = false
+	sizes_root.visible = false
+	f_head.position.y = 292.0
+	f_body.position.y = 326.0
+	f_head.text = ""
+	f_body.text = ""
+	var marked := size_i
 	if net_mode == "host":
 		var seats := _seats()
-		l_sub.text = ("SALA ABERTA na porta %d. Passe seu IP (Radmin) pros amigos.\n\nNa sala (%d): %s\n\n" +
-			"Lugares: %d   (teclas 1 2 3 4 = 4, 8, 12 ou 16)      Robos completando: %d\n\n" +
-			"ENTER comeca      ESC fecha a sala") % [port, lobby_names.size(), ", ".join(lobby_names), seats, seats - lobby.size()]
+		l_round.text = "SALA ABERTA  -  PORTA %d" % port
+		sizes_root.visible = true
+		f_sizes.text = "LUGARES  (robos completando: %d)" % (seats - lobby.size())
+		if seats != SIZES[size_i]:
+			marked = -1
+			f_sizes.text = "LUGARES: %d  (tem mais gente que o escolhido; robos: 0)" % seats
+		f_head.position.y = 410.0
+		f_body.position.y = 442.0
+		f_head.text = "NA SALA (%d)" % lobby_names.size()
+		f_body.text = "%s\nPasse seu IP (o do Radmin) pros amigos e aperte ENTER quando todos chegarem." % ", ".join(lobby_names)
+		_keys("host")
 	elif net_mode == "client":
+		l_round.text = "SALA DE ESPERA"
 		if lobby_names.is_empty():
-			l_sub.text = "Conectando...\n\nESC cancela"
+			f_head.text = "CONECTANDO..."
+			f_body.text = "Se demorar, confira o IP e se o host abriu a sala."
 		else:
-			l_sub.text = ("%s\n\nNa sala (%d): %s\n\nLugares: %d (robos completam)\n\nESC sai da sala") % [
-				"Partida em andamento. Voce entra na proxima." if lobby_playing else "Conectado. Aguardando o host comecar.",
-				lobby_names.size(), ", ".join(lobby_names), lobby_seats]
+			f_head.text = "PARTIDA EM ANDAMENTO. VOCE ENTRA NA PROXIMA." if lobby_playing else "CONECTADO. AGUARDANDO O HOST COMECAR."
+			f_body.text = "Na sala (%d): %s\n\nLugares: %d (robos completam)" % [lobby_names.size(), ", ".join(lobby_names), lobby_seats]
+		_keys("client")
 	elif typing_ip:
-		l_sub.text = "Digite o IP do host (o do Radmin) e aperte ENTER.\n\n\n\n\nESC cancela"
+		l_round.text = "CONECTAR NUMA SALA"
+		f_head.text = "CONECTAR NUMA SALA"
+		f_body.text = "Digite o IP do host (o do Radmin) e aperte ENTER."
+		_keys("ip")
 	else:
-		l_sub.text = ("Ha sempre uma cadeira a menos que voluntarios. Com a musica tocando as cadeiras ficam travadas (luz vermelha)." +
-			" Quando ela para, sente-se numa de luz verde e aguente 2 s ate o cinto fechar: antes disso um soco ou uma rasteira" +
-			" te arranca dali. Quem ficar em pe e desligado.\n\nVoluntarios: %d      (teclas 1 2 3 4 = 4, 8, 12 ou 16)\n\n" +
-			"ENTER: jogar sozinho com robos      H: abrir sala (host)      C: conectar numa sala\nESC volta pro menu") % SIZES[size_i]
+		l_round.text = "DANCA DAS CADEIRAS"
+		sizes_root.visible = true
+		modes_root.visible = true
+		f_sizes.text = "VOLUNTARIOS"
+		_keys("setup")
+	for i in size_boxes.size():
+		var on: bool = i == marked
+		size_boxes[i].add_theme_stylebox_override("panel", UI.box(UI.WARN if on else Color(0, 0, 0, 0), UI.INK, 4 if on else 2, 3))
 
 
 func _seats() -> int:
@@ -650,11 +749,11 @@ func _build_match(list: Array, sync: Dictionary) -> void:
 	round_n = 0
 	out_n = 0
 	net_tick = 0
-	l_big.text = ""
-	l_sub.text = ""
-	l_stamp.text = ""
-	l_status.text = ""
-	ip_box.visible = false
+	_say("", "")
+	UI.set_banner(end_banner, "", "")
+	UI.set_stamp(stamp, "")
+	setup_root.visible = false
+	keys_mode = ""
 	_hud_play(true)
 	state = INTRO
 	state_t = 0.0
@@ -791,12 +890,10 @@ func _apply_phase(s: int, info: Dictionary) -> void:
 			_keep_chairs(info["keep"])
 			var alive_n := _alive().size()
 			l_round.text = "PROPOSTA 0611  -  RODADA %d" % round_n
-			l_big.text = "RODADA %d" % round_n if alive_n > 2 else "RODADA FINAL"
-			l_sub.text = "%d voluntarios, %d cadeira%s." % [alive_n, chairs.size(), "" if chairs.size() == 1 else "s"]
+			_say("RODADA %d" % round_n if alive_n > 2 else "RODADA FINAL", "%d voluntarios, %d cadeira%s." % [alive_n, chairs.size(), "" if chairs.size() == 1 else "s"])
 			_update_list()
 		MUSIC:
-			l_big.text = ""
-			l_sub.text = ""
+			_say("", "")
 			music.pitch_scale = 1.0
 			music.play()
 		STOP:
@@ -804,8 +901,10 @@ func _apply_phase(s: int, info: Dictionary) -> void:
 			last_beep = int(STOP_TIME) + 1
 			music.stop()
 			_play("freio", 1.0, -6.0)
+			_say("SENTE-SE!", "A musica parou. Cadeiras de luz verde estao livres.", UI.GREEN.darkened(0.25))
 		DROP:
 			_play("estouro")
+			_say("ALCAPAO ABERTO", "", UI.RED)
 			var spots: Array = info["holes"]
 			for at in spots:
 				_open_hole(at)
@@ -815,18 +914,19 @@ func _apply_phase(s: int, info: Dictionary) -> void:
 			music.stop()
 			if info.get("void", false):
 				round_n -= 1
-				l_big.text = "ENSAIO ANULADO"
-				l_sub.text = "Nenhum voluntario sentou. A rodada sera repetida."
+				_say("ENSAIO ANULADO", "Nenhum voluntario sentou. A rodada sera repetida.", UI.RED)
 				return
 			var names: Array = []
 			var outs: Array = info["out"]
 			for i in outs:
 				names.append(str(entrants[int(i)]["name"]).to_upper())
 				_eliminate(int(i))
-			l_big.text = "%s DESLIGADO%s" % [", ".join(names), "" if names.size() == 1 else "S"]
-			if names.size() > 2:
-				l_big.text = "%d VOLUNTARIOS DESLIGADOS" % names.size()
-			l_sub.text = "Quadro reduzido. Agradecemos a colaboracao."
+			var head := "%s DESLIGADO%s" % [", ".join(names), "" if names.size() == 1 else "S"]
+			var foot := "Quadro reduzido. Agradecemos a colaboracao."
+			if names.size() > 1 or head.length() > 24:
+				head = "%d DESLIGADO%s" % [names.size(), "" if names.size() == 1 else "S"]
+				foot = "%s. %s" % [", ".join(names), foot]
+			_say(head, foot, UI.RED)
 			_update_list()
 		CHAMP:
 			_champion(int(info["winner"]))
@@ -906,29 +1006,41 @@ func _champion(i: int) -> void:
 	music.stop()
 	_hud_play(false)
 	reticle.visible = false
-	l_round.text = "PROPOSTA 0611"
-	l_stamp.text = "APROVADO PARA USO NA POPULACAO"
-	l_big.text = ""
+	l_round.text = "PROPOSTA 0611  -  RESULTADO"
+	stamp_text = "APROVADO PARA USO NA POPULACAO"
+	UI.set_stamp(stamp, stamp_text)
+	_say("", "")
 	var who := "Ninguem"
 	if i >= 0 and i < entrants.size():
 		who = str(entrants[i]["name"])
-	var foot := "R joga de novo      ESC volta pro menu"
-	if net_mode == "host":
-		foot = "R volta pra sala (todo mundo junto)      ESC fecha a sala"
-	elif net_mode == "client":
-		foot = "Aguardando o host voltar pra sala.      ESC sai"
-	l_sub.position.y = 440.0
-	l_sub.text = "%s manteve o assento. Pena reduzida em 1 dia.\nOs demais %d voluntarios foram desligados sem custo rescisorio.\n\n%s" % [who, entrants.size() - 1, foot]
-	l_help.text = ""
-	l_list.text = ""
+	champ_text = "%s manteve o assento. Pena reduzida em 1 dia.\nOs demais %d voluntarios foram desligados sem custo rescisorio." % [who, entrants.size() - 1]
+	UI.set_banner(end_banner, "", champ_text)
+	_keys("fim_host" if net_mode == "host" else ("fim_client" if net_mode == "client" else "fim_local"))
 
 
+# Quadro de pessoal: quem e gente, quem e robo, quem e voce e quem ja foi desligado (x).
+# Nome repetido ganha o numero do macacao do lado.
 func _update_list() -> void:
+	var seen := {}
+	for e in entrants:
+		seen[e["name"]] = int(seen.get(e["name"], 0)) + 1
 	var s := ""
-	for i in entrants.size():
-		var e = entrants[i]
-		s += "%s%s%s\n" % ["" if e["alive"] else "x  ", e["name"], " (voce)" if e["human"] else ""]
-	l_list.text = s
+	var alive_n := 0
+	for e in entrants:
+		var nm := str(e["name"])
+		if int(seen[e["name"]]) > 1:
+			nm += " #%s" % str(e["cfg"].get("number", "?"))
+		var tag := ""
+		if e["human"]:
+			tag = " (voce)"
+		elif int(e["peer"]) == 0:
+			tag = " (robo)"
+		if e["alive"]:
+			alive_n += 1
+		s += "%s%s%s\n" % ["    " if e["alive"] else "x  ", nm, tag]
+	var title: Label = sheet["title"]
+	title.text = "QUADRO DE PESSOAL  %d/%d" % [alive_n, entrants.size()]
+	UI.set_sheet(sheet, s)
 
 
 # ---------------------------------------------------------------- comandos
@@ -1459,8 +1571,7 @@ func _physics_process(delta: float) -> void:
 				_end_drop()
 		RESULT:
 			if state_t > RESULT_TIME:
-				l_big.text = ""
-				l_sub.text = ""
+				_say("", "")
 				_next_round()
 	if state == SETUP:
 		return
@@ -1592,6 +1703,7 @@ func _on_peer_disconnected(id: int) -> void:
 		if k < entrants.size():
 			entrants[k]["peer"] = 0
 			entrants[k]["ai"] = _new_ai()
+			_update_list()
 		if k < roster.size():
 			roster[k]["peer"] = 0
 	_send_lobby()
@@ -1887,7 +1999,7 @@ func _update_hud() -> void:
 	if state == SETUP or state == CHAMP:
 		return
 	var alive := _alive()
-	l_count.text = "Voluntarios: %d\nCadeiras: %d" % [alive.size(), chairs.size()]
+	l_count.text = "VOLUNTARIOS %d     CADEIRAS %d" % [alive.size(), chairs.size()]
 	# barras de cinto em cima de quem esta sentado
 	var used := 0
 	l_you.visible = false
@@ -1907,9 +2019,9 @@ func _update_hud() -> void:
 		used += 1
 		back.visible = true
 		bar.visible = true
-		back.position = at - Vector2(29.0, 5.0)
-		bar.position = at - Vector2(27.0, 3.0)
-		bar.size.x = 54.0 * p.belt
+		back.position = at - Vector2(33.0, 7.0)
+		bar.position = at - Vector2(30.0, 4.0)
+		bar.size.x = 60.0 * p.belt
 		bar.color = C_FREE if p.belted else C_BUSY
 	for k in range(used, belt_bars.size()):
 		belt_bars[k][0].visible = false
@@ -1920,63 +2032,76 @@ func _update_hud() -> void:
 		var e: ColorRect = eq[k]
 		e.visible = music_on
 		if music_on:
-			var h := 8.0 + 30.0 * absf(sin(clock * (7.0 + float(k) * 1.3) + float(k)))
+			var h := 5.0 + 23.0 * absf(sin(clock * (7.0 + float(k) * 1.3) + float(k)))
 			e.size.y = h
-			e.position.y = 82.0 - h
+			e.position.y = 95.0 - h
 	for sp in speakers:
 		var s := 1.0 + (0.25 * absf(sin(clock * 15.7)) if music_on else 0.0)
 		sp.scale = Vector3(s, 1.0, s)
-	count_back.visible = state == STOP
-	count_bar.visible = state == STOP
+	UI.show_bar(count_bar, state == STOP)
+	var hint := ""
 	match state:
 		INTRO:
 			l_phase.text = "PREPARAR"
-			l_phase.add_theme_color_override("font_color", Color(1, 1, 1))
-			l_hint.text = "Cadeiras travadas (luz vermelha)."
+			l_phase.add_theme_color_override("font_color", UI.PAPER)
+			hint = "Cadeiras travadas (luz vermelha)."
 		MUSIC:
 			l_phase.text = "MUSICA TOCANDO"
-			l_phase.add_theme_color_override("font_color", Color(0.55, 0.7, 1.0))
-			l_hint.text = "Cadeiras travadas (luz vermelha): quem encosta leva choque. Fique por perto."
+			l_phase.add_theme_color_override("font_color", UI.WARN)
+			hint = "Cadeiras travadas (luz vermelha): quem encosta leva choque. Fique por perto."
 		STOP:
 			l_phase.text = "SENTE-SE!   %d" % int(ceil(stop_left))
 			l_phase.add_theme_color_override("font_color", C_FREE if stop_left > 3.0 else C_LOCK)
-			l_hint.text = "Luz verde = livre.  Amarela piscando = cinto aberto, da pra arrancar.  Azul = seguro."
-			count_bar.size.x = 400.0 * stop_left / STOP_TIME
-			count_bar.color = C_FREE if stop_left > 3.0 else C_LOCK
+			hint = "Luz verde = livre.   Amarela piscando = cinto aberto, da pra arrancar.   Azul = seguro."
+			UI.set_bar(count_bar, stop_left / STOP_TIME, UI.GREEN if stop_left > 3.0 else UI.RED)
+			if state_t > 1.0:
+				_say("", "")
 		DROP:
 			l_phase.text = "ALCAPAO ABERTO"
 			l_phase.add_theme_color_override("font_color", C_LOCK)
-			l_hint.text = ""
+			if state_t > 0.9:
+				_say("", "")
 		RESULT:
-			l_phase.text = ""
-			l_hint.text = ""
+			l_phase.text = "MUSICA PARADA"
+			l_phase.add_theme_color_override("font_color", UI.LIGHT)
+	l_hint.text = hint
+	hint_root.visible = hint != ""
 	# recado pro jogador
 	var out := _human_out()
 	reticle.visible = out and (state == MUSIC or state == STOP)
 	if reticle.visible:
 		reticle.position = _mouse_on_floor() + Vector3.UP * 0.03
-	l_me.text = ""
+	var msg := ""
+	var msg_col := UI.WARN
 	if human_i < 0:
-		l_help.text = "Demonstracao: so robos.   ESC sai" if net_mode == "local" else "Assistindo. Voce entra na proxima partida.   ESC sai da sala"
+		_keys("demo" if net_mode == "local" else "assiste")
 	elif out:
-		l_help.text = "Voce foi desligado. Clique na sala pra jogar um objeto (%d s)   |   %sESC sai" % [int(ceil(throw_cd)), "F acelera   |   " if net_mode == "local" else ""]
+		_keys("fora_local" if net_mode == "local" else "fora_net")
+		if throw_cd > 0.0:
+			msg = "VOCE FOI DESLIGADO.  PROXIMO OBJETO EM %d s" % int(ceil(throw_cd))
+			msg_col = UI.LIGHT
+		else:
+			msg = "VOCE FOI DESLIGADO.  CLIQUE NA SALA PRA JOGAR UM OBJETO"
 	else:
-		l_help.text = HELP_PLAY
+		_keys("jogo")
 		var me = entrants[human_i]["p"]
 		if me.state == "sentado":
 			if me.belted:
-				l_me.text = "CINTO FECHADO. VOCE ESTA SEGURO."
-				l_me.add_theme_color_override("font_color", C_SAFE.lightened(0.3))
+				msg = "CINTO FECHADO. VOCE ESTA SEGURO."
+				msg_col = C_SAFE.lightened(0.35)
 			else:
-				l_me.text = "FECHANDO O CINTO...  %d%%" % int(me.belt * 100.0)
-				l_me.add_theme_color_override("font_color", C_BUSY)
+				msg = "FECHANDO O CINTO...  %d%%" % int(me.belt * 100.0)
+				msg_col = C_BUSY
 		elif state == STOP:
 			var free := 0
 			for c in chairs:
 				if int(c["light"]) == 1:
 					free += 1
-			l_me.text = "CORRA PRA UMA CADEIRA VERDE!" if free > 0 else "SEM CADEIRA LIVRE: ARRANQUE ALGUEM DE LUZ AMARELA!"
-			l_me.add_theme_color_override("font_color", C_FREE if free > 0 else C_BUSY)
+			msg = "CORRA PRA UMA CADEIRA VERDE!" if free > 0 else "SEM CADEIRA LIVRE: ARRANQUE ALGUEM DE LUZ AMARELA!"
+			msg_col = C_FREE if free > 0 else C_BUSY
+	l_me.text = msg
+	l_me.add_theme_color_override("font_color", msg_col)
+	me_root.visible = msg != ""
 
 
 func _process(delta: float) -> void:
@@ -2012,4 +2137,6 @@ func _process(delta: float) -> void:
 	var want := mid * 0.7 + Vector3(0.0, reach * 1.12, reach * 1.52)
 	var k := clampf(delta * 3.0, 0.0, 1.0)
 	cam.position = cam.position.lerp(want, k)
-	cam.look_at(cam.position + (mid * 0.7 + Vector3(0.0, 0.4, 1.0) - want), Vector3.UP)
+	# no resultado a camera olha mais pra cima: o vencedor desce na tela e o carimbo nao tapa o rosto
+	var aim := Vector3(0.0, 1.3, 0.0) if state == CHAMP else Vector3(0.0, 0.4, 1.0)
+	cam.look_at(cam.position + (mid * 0.7 + aim - want), Vector3.UP)

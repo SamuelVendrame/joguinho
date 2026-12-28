@@ -12,6 +12,7 @@ const COL_BTN := Color(0.17, 0.19, 0.27, 0.96)
 const COL_ACCENT := Color(1.0, 0.55, 0.1)
 const COL_WARN := Color(1.0, 0.35, 0.3)
 const CONFIG_PATH := "user://config.json"
+const UI = preload("res://ui.gd")
 const HudScript = preload("res://hud.gd")   # nomes dos jogadores
 const CAM_SWAY := 6.0           # quanto a camera passeia de um lado pro outro no menu
 const CAM_SPEED := 0.12
@@ -92,33 +93,8 @@ func _box(col: Color, radius: int, pad: float = 0.0) -> StyleBoxFlat:
 
 
 func _make_theme() -> Theme:
-	var t := Theme.new()
-	t.default_font_size = 20
-	t.set_stylebox("panel", "PanelContainer", _box(COL_BG, 18, 26.0))
-	t.set_stylebox("normal", "Button", _box(COL_BTN, 10, 18.0))
-	t.set_stylebox("hover", "Button", _box(COL_ACCENT, 10, 18.0))
-	t.set_stylebox("pressed", "Button", _box(COL_ACCENT.darkened(0.25), 10, 18.0))
-	t.set_stylebox("disabled", "Button", _box(Color(0.14, 0.15, 0.18, 0.7), 10, 18.0))
-	var focus := _box(Color(0.0, 0.0, 0.0, 0.0), 10, 18.0)
-	focus.set_border_width_all(3)
-	focus.border_color = COL_ACCENT
-	t.set_stylebox("focus", "Button", focus)
-	t.set_font_size("font_size", "Button", 24)
-	t.set_color("font_color", "Button", Color(0.95, 0.96, 1.0))
-	t.set_color("font_hover_color", "Button", Color(0.08, 0.06, 0.02))
-	t.set_color("font_pressed_color", "Button", Color(0.08, 0.06, 0.02))
-	t.set_color("font_focus_color", "Button", Color(1.0, 1.0, 1.0))
-	t.set_color("font_disabled_color", "Button", Color(0.55, 0.57, 0.62))
-	var edit := _box(Color(0.02, 0.02, 0.04, 0.9), 8, 14.0)
-	edit.set_border_width_all(2)
-	edit.border_color = Color(0.35, 0.38, 0.5)
-	t.set_stylebox("normal", "LineEdit", edit)
-	var edit_f := _box(Color(0.02, 0.02, 0.04, 0.95), 8, 14.0)
-	edit_f.set_border_width_all(2)
-	edit_f.border_color = COL_ACCENT
-	t.set_stylebox("focus", "LineEdit", edit_f)
-	t.set_font_size("font_size", "LineEdit", 24)
-	return t
+	# aparencia compartilhada com os minigames (ui.gd)
+	return UI.theme()
 
 
 # Cria uma tela. side=true: painel lateral esquerdo (deixa a pista aparecendo);

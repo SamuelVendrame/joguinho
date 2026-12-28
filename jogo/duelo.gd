@@ -7,6 +7,7 @@ const LutScript = preload("res://lutador.gd")
 const VolScript = preload("res://voluntario.gd")
 const Estilo = preload("res://estilo.gd")
 const HudScript = preload("res://hud.gd")
+const UI = preload("res://ui.gd")
 
 const ISLAND_R := 7.0
 const MIN_R := 2.2
@@ -55,15 +56,17 @@ var island_shape: CylinderShape3D
 var island_vis: Node3D
 var reticle: MeshInstance3D
 var crowd_root: Node3D
-var l_big: Label
-var l_sub: Label
 var l_round: Label
 var l_timer: Label
-var l_names: Array = []
-var bars: Array = []
-var l_list: Label
-var l_help: Label
-var l_stamp: Label
+var timer_root: Control
+var cards: Array = []          # crachas dos dois lutadores (UI.card)
+var banner: Dictionary
+var stamp: Dictionary
+var sheet: Dictionary
+var keys_bar: Control
+var keys_mode := ""
+var setup_root: Control
+var size_boxes: Array = []
 
 
 func _ready() -> void:
@@ -167,75 +170,83 @@ func _cyl(parent: Node3D, r_top: float, r_bottom: float, h: float, col: Color, p
 
 # ---------------------------------------------------------------- tela
 
-func _label(text: String, pos: Vector2, size: Vector2, font: int, col: Color, align: HorizontalAlignment) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.position = pos
-	l.size = size
-	l.horizontal_alignment = align
-	l.add_theme_font_size_override("font_size", font)
-	l.add_theme_color_override("font_color", col)
-	l.add_theme_color_override("font_outline_color", Color(0.05, 0.05, 0.07))
-	l.add_theme_constant_override("outline_size", 8)
-	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return l
-
-
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
-	var white := Color(1, 1, 1)
-	for i in 2:
-		var x := 40.0 if i == 0 else 840.0
-		var back := ColorRect.new()
-		back.color = Color(0.08, 0.09, 0.11, 0.85)
-		back.position = Vector2(x, 54.0)
-		back.size = Vector2(400.0, 26.0)
-		layer.add_child(back)
-		var bar := ColorRect.new()
-		bar.color = Color(0.3, 0.85, 0.45)
-		bar.position = Vector2(x + 3.0, 57.0)
-		bar.size = Vector2(394.0, 20.0)
-		layer.add_child(bar)
-		bars.append(bar)
-		var nl := _label("", Vector2(x, 16.0), Vector2(400.0, 36.0), 26, white, HORIZONTAL_ALIGNMENT_LEFT if i == 0 else HORIZONTAL_ALIGNMENT_RIGHT)
-		layer.add_child(nl)
-		l_names.append(nl)
-	l_timer = _label("", Vector2(540.0, 40.0), Vector2(200.0, 50.0), 38, white, HORIZONTAL_ALIGNMENT_CENTER)
-	layer.add_child(l_timer)
-	l_round = _label("", Vector2(340.0, 8.0), Vector2(600.0, 30.0), 20, Color(0.95, 0.76, 0.11), HORIZONTAL_ALIGNMENT_CENTER)
-	layer.add_child(l_round)
-	l_big = _label("", Vector2(90.0, 210.0), Vector2(1100.0, 90.0), 60, white, HORIZONTAL_ALIGNMENT_CENTER)
-	layer.add_child(l_big)
-	l_sub = _label("", Vector2(140.0, 300.0), Vector2(1000.0, 200.0), 24, Color(0.9, 0.9, 0.86), HORIZONTAL_ALIGNMENT_CENTER)
-	l_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	layer.add_child(l_sub)
-	l_list = _label("", Vector2(1040.0, 100.0), Vector2(220.0, 560.0), 17, white, HORIZONTAL_ALIGNMENT_RIGHT)
-	layer.add_child(l_list)
-	l_help = _label("", Vector2(24.0, 640.0), Vector2(1000.0, 70.0), 17, Color(0.85, 0.86, 0.9), HORIZONTAL_ALIGNMENT_LEFT)
-	layer.add_child(l_help)
-	l_stamp = _label("", Vector2(140.0, 120.0), Vector2(1000.0, 90.0), 54, Color(0.86, 0.14, 0.1), HORIZONTAL_ALIGNMENT_CENTER)
-	l_stamp.rotation = -0.06
-	layer.add_child(l_stamp)
+	UI.hazard(layer, Vector2(0.0, 0.0), Vector2(1280.0, 8.0))
+	cards.append(UI.card(layer, Vector2(28.0, 26.0), Vector2(390.0, 70.0), "", UI.ORANGE, true, false))
+	cards.append(UI.card(layer, Vector2(862.0, 26.0), Vector2(390.0, 70.0), "", UI.ORANGE, true, true))
+	l_round = UI.chip(layer, "", Vector2(440.0, 22.0), Vector2(400.0, 30.0), 18, UI.WARN)
+	timer_root = Control.new()
+	timer_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(timer_root)
+	l_timer = UI.chip(timer_root, "", Vector2(590.0, 58.0), Vector2(100.0, 50.0), 36, UI.PAPER)
+	sheet = UI.sheet(layer, Vector2(1066.0, 116.0), Vector2(186.0, 420.0), "CHAVE")
+	banner = UI.banner(layer, 250.0)
+	stamp = UI.stamp(layer, Vector2(640.0, 170.0))
+	keys_bar = UI.keys(layer, [])
+	# formulario da tela inicial
+	setup_root = Control.new()
+	setup_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(setup_root)
+	UI.panel(setup_root, Vector2(260.0, 150.0), Vector2(760.0, 380.0), "paper")
+	UI.hazard(setup_root, Vector2(262.0, 152.0), Vector2(756.0, 10.0))
+	UI.text(setup_root, "PROPOSTA 0519  -  EM HOMOLOGACAO", Vector2(290.0, 178.0), Vector2(700.0, 26.0), 17, UI.MUTED)
+	UI.text(setup_root, "RESOLUCAO DE CONFLITOS", Vector2(290.0, 196.0), Vector2(700.0, 64.0), 54, UI.INK)
+	var d := UI.text(setup_root, "Combate individual em plataforma elevada, um duelo por vez. Quem cair ou zerar a vida e eliminado e passa a jogar objetos da plateia.",
+		Vector2(290.0, 262.0), Vector2(700.0, 60.0), 19, UI.MUTED, HORIZONTAL_ALIGNMENT_LEFT, false)
+	UI.wrap_text(d, Vector2(700.0, 60.0))
+	UI.text(setup_root, "VOLUNTARIOS", Vector2(290.0, 336.0), Vector2(300.0, 24.0), 16, UI.MUTED)
+	for i in SIZES.size():
+		var pos := Vector2(290.0 + i * 112.0, 364.0)
+		var p := UI.panel(setup_root, pos, Vector2(100.0, 64.0), "line")
+		UI.text(setup_root, str(SIZES[i]), pos, Vector2(100.0, 64.0), 38, UI.INK, HORIZONTAL_ALIGNMENT_CENTER)
+		UI.text(setup_root, "tecla %d" % (i + 1), pos + Vector2(0.0, 66.0), Vector2(100.0, 20.0), 14, UI.MUTED, HORIZONTAL_ALIGNMENT_CENTER, false)
+		size_boxes.append(p)
+	UI.text(setup_root, "Soco ganha da rasteira.  Parry ganha do soco.  Rasteira ganha do parry.", Vector2(290.0, 472.0), Vector2(700.0, 26.0), 17, UI.INK, HORIZONTAL_ALIGNMENT_LEFT, false)
+
+
+func _say(big: String, sub: String = "", col: Color = UI.INK) -> void:
+	UI.set_banner(banner, big, sub, col)
+
+
+func _keys(mode: String) -> void:
+	if mode == keys_mode:
+		return
+	keys_mode = mode
+	var items: Array = []
+	match mode:
+		"setup":
+			items = [["1 2 3 4", "quantos voluntarios"], ["ENTER", "comeca"], ["ESC", "volta pro menu"]]
+		"luta":
+			items = [["WASD", "anda"], ["CLIQUE ESQ / J", "soco"], ["CLIQUE DIR / K", "parry"], ["SHIFT / L", "rasteira"], ["ESPACO", "pulo"]]
+		"fora":
+			items = [["CLIQUE", "joga um objeto na ilha"], ["F", "acelera"], ["ESC", "sai"]]
+		"espera":
+			items = [["", "Aguardando sua vez."], ["F", "acelera os duelos dos outros"], ["ESC", "sai"]]
+		"fim":
+			items = [["R", "joga de novo"], ["ESC", "volta pro menu"]]
+	UI.set_keys(keys_bar, items)
 
 
 func _hud_fight(on: bool) -> void:
-	for i in 2:
-		bars[i].visible = on
-		bars[i].get_parent().get_child(bars[i].get_index() - 1).visible = on
-		l_names[i].visible = on
-	l_timer.visible = on
+	for c in cards:
+		c["root"].visible = on
+	timer_root.visible = on
 
 
 func _show_setup() -> void:
 	state = SETUP
 	_hud_fight(false)
-	l_stamp.text = ""
-	l_round.text = "PROPOSTA 0519 EM HOMOLOGACAO"
-	l_big.text = "RESOLUCAO DE CONFLITOS"
-	l_sub.text = "Combate individual em plataforma elevada, um duelo por vez.\n\nVoluntarios: %d      (teclas 1 2 3 4 = 2, 4, 8 ou 16)\n\nENTER comeca      ESC volta pro menu" % SIZES[size_i]
-	l_help.text = "WASD anda   |   Clique esquerdo ou J: soco   |   Clique direito ou K: parry   |   Shift ou L: rasteira   |   Espaco: pulo"
-	l_list.text = ""
+	UI.set_stamp(stamp, "")
+	_say("", "")
+	l_round.text = "DUELO  -  TREINO CONTRA ROBOS"
+	sheet["root"].visible = false
+	setup_root.visible = true
+	for i in size_boxes.size():
+		var on: bool = i == size_i
+		size_boxes[i].add_theme_stylebox_override("panel", UI.box(UI.WARN if on else Color(0, 0, 0, 0), UI.INK, 4 if on else 2, 3))
+	_keys("setup")
 
 
 # ---------------------------------------------------------------- campeonato
@@ -279,9 +290,10 @@ func _start_tournament() -> void:
 	winners = []
 	duel_i = 0
 	duel_n = 0
-	l_big.text = ""
-	l_sub.text = ""
-	l_stamp.text = ""
+	_say("", "")
+	UI.set_stamp(stamp, "")
+	setup_root.visible = false
+	sheet["root"].visible = true
 	_next_duel()
 
 
@@ -339,11 +351,13 @@ func _start_duel(a: int, b: int) -> void:
 	state = INTRO
 	state_t = 0.0
 	_hud_fight(true)
-	l_names[0].text = entrants[a]["name"]
-	l_names[1].text = entrants[b]["name"]
+	var pair := [a, b]
+	for k in 2:
+		var e = entrants[pair[k]]
+		cards[k]["name"].text = str(e["name"]) + ("  (voce)" if e["human"] else "")
+		cards[k]["strip"].color = e["cfg"]["wing"]
 	l_round.text = "%s  -  DUELO %d" % [_round_name(round_list.size()), duel_n]
-	l_big.text = "%s  x  %s" % [entrants[a]["name"], entrants[b]["name"]]
-	l_sub.text = ""
+	_say("%s  x  %s" % [entrants[a]["name"], entrants[b]["name"]], "Matricula %s contra matricula %s" % [entrants[a]["cfg"]["number"], entrants[b]["cfg"]["number"]])
 	var playing: bool = entrants[a]["human"] or entrants[b]["human"]
 	if playing:
 		Engine.time_scale = 1.0
@@ -377,7 +391,7 @@ func _update_list() -> void:
 		elif not e["alive"]:
 			mark = "x  "
 		s += "%s%s%s\n" % [mark, e["name"], " (voce)" if e["human"] else ""]
-	l_list.text = s
+	UI.set_sheet(sheet, s)
 
 
 func _finish(win: int, lose: int) -> void:
@@ -385,8 +399,7 @@ func _finish(win: int, lose: int) -> void:
 	winners.append(win)
 	state = RESULT
 	state_t = 0.0
-	l_big.text = "%s ELIMINADO" % str(entrants[lose]["name"]).to_upper()
-	l_sub.text = "Pena acrescida em 30 dias. %s segue no teste." % entrants[win]["name"]
+	_say("%s ELIMINADO" % str(entrants[lose]["name"]).to_upper(), "Pena acrescida em 30 dias. %s segue no teste." % entrants[win]["name"], UI.RED)
 	_update_list()
 
 
@@ -396,10 +409,10 @@ func _champion(i: int) -> void:
 	Engine.time_scale = 1.0
 	_hud_fight(false)
 	reticle.visible = false
-	l_round.text = "PROPOSTA 0519"
-	l_stamp.text = "APROVADO PARA USO NA POPULACAO"
-	l_big.text = ""
-	l_sub.text = "\n\n%s venceu a avaliacao.\nPena reduzida em 1 dia. Restam 411 anos.\n\nR joga de novo      ESC volta pro menu" % entrants[i]["name"]
+	l_round.text = "PROPOSTA 0519  -  RESULTADO"
+	UI.set_stamp(stamp, "APROVADO PARA USO NA POPULACAO")
+	_say("", "%s venceu a avaliacao.\nPena reduzida em 1 dia. Restam 411 anos." % entrants[i]["name"])
+	_keys("fim")
 	for e in entrants:
 		e["crowd"].visible = true
 
@@ -599,7 +612,7 @@ func _physics_process(delta: float) -> void:
 			fb.model.animate(delta, "parado")
 			if state_t > 2.0:
 				state = FIGHT
-				l_big.text = ""
+				_say("", "")
 		FIGHT:
 			_fight(delta)
 		RESULT:
@@ -616,8 +629,7 @@ func _physics_process(delta: float) -> void:
 				entrants[ib]["crowd"].visible = true
 				ia = -1
 				ib = -1
-				l_big.text = ""
-				l_sub.text = ""
+				_say("", "")
 				_next_duel()
 	_update_hud()
 
@@ -692,12 +704,11 @@ func _update_hud() -> void:
 		var fs := [fa, fb]
 		for i in 2:
 			var hp: float = fs[i].hp
-			bars[i].size.x = 394.0 * hp / 100.0
-			bars[i].color = Color(0.3, 0.85, 0.45) if hp > 35.0 else Color(0.9, 0.25, 0.2)
+			UI.set_bar(cards[i]["bar"], hp / 100.0, UI.GREEN if hp > 35.0 else UI.RED)
 		if state == FIGHT:
 			var left := maxf(0.0, DUEL_TIME - fight_t)
 			l_timer.text = "%d" % int(ceil(left))
-			l_timer.add_theme_color_override("font_color", Color(1, 1, 1) if fight_t < SHRINK_START else Color(0.95, 0.3, 0.2))
+			l_timer.add_theme_color_override("font_color", UI.PAPER if fight_t < SHRINK_START else UI.RED)
 	if state == SETUP or state == CHAMP:
 		return
 	var out := _human_out()
@@ -706,11 +717,11 @@ func _update_hud() -> void:
 		reticle.position = _mouse_on_island() + Vector3.UP * 0.03
 	var playing: bool = ia >= 0 and (entrants[ia]["human"] or entrants[ib]["human"])
 	if playing:
-		l_help.text = "WASD anda   |   Clique esquerdo ou J: soco   |   Clique direito ou K: parry   |   Shift ou L: rasteira   |   Espaco: pulo"
+		_keys("luta")
 	elif out:
-		l_help.text = "Voce foi eliminado. Clique na ilha pra jogar um objeto (%.0f s)   |   F acelera   |   ESC sai" % ceil(throw_cd)
+		_keys("fora")
 	else:
-		l_help.text = "Aguardando sua vez.   F acelera os duelos dos outros   |   ESC sai"
+		_keys("espera")
 
 
 func _process(_delta: float) -> void:
