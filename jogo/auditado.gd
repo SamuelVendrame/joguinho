@@ -13,9 +13,19 @@ const Estilo = preload("res://estilo.gd")
 const SPEED := 5.2
 const PROP_SPEED := 2.8        # disfarcado anda devagar
 const PANIC_SPEED := 6.3       # depois de apanhar: corre mais que o auditor por um tempo
-const ACCEL := 55.0
+const ACCEL := 55.0            # disfarcado (e o soco): liga e desliga seco, sem embalo
+# A pe o movimento e o mesmo do duelo (lutador.gd): empurra na direcao pedida com forca que
+# cai perto da velocidade maxima, e o que sobra pro lado ou pra tras morre num atrito separado.
+const GROUND_ACCEL := 46.0
+const GROUND_ACCEL_END := 14.0
+const FRICTION := 7.0
+const STOP_SPEED := 4.5
 const OVER_FRICTION := 7.0     # acima da velocidade de corrida o chao freia devagar: o embalo dura
-const AIR_ACCEL := 11.0        # no ar quase nao muda de rumo
+const OVER_TURN := 3.5         # embalado, o rumo vira pro lado pedido sem perder velocidade (rad/s)
+const AIR_ACCEL := 10.0        # no ar vira o rumo aos poucos, sem ganhar velocidade
+const FALL_MULT := 1.25        # desce mais rapido do que sobe
+const COYOTE := 0.1            # ainda pula esse tempo depois de sair de uma beirada
+const JUMP_BUFFER := 0.12      # pulo apertado um pouco antes de tocar o chao vale ao tocar
 # Deslize (igual ao do duelo): segura a tecla correndo, vai pro chao com pouco atrito levando o
 # embalo; soltar levanta, pular leva a velocidade junto. So a pe (item nao desliza).
 const SLIDE_SPEED := 8.5
@@ -23,7 +33,8 @@ const SLIDE_BOOST := 2.5
 const SLIDE_MAX := 11.0
 const SLIDE_FRICTION := 6.0
 const SLIDE_STOP := 2.6
-const SLIDE_MIN := 0.4
+const SLIDE_MIN := 0.22        # soltou a tecla, levanta
+const SLIDE_RAMP := 0.12       # o arranque entra nesse tempo (empurrao), nao num passo so (estalo)
 const SLIDE_TIME := 1.6
 const SLIDE_CD := 1.0
 const GRAV := 24.0
@@ -58,6 +69,16 @@ var state := "livre"           # livre, soco, desliza, ko
 var slide_cd := 0.0
 var slide_was := false
 var was_air := false
+var slide_push := 0.0          # quanto do arranque do deslize ainda falta entrar (m/s)
+var slide_rate := 0.0
+var air_t := 0.0               # tempo sem chao (coyote)
+var jump_buf := 9.0            # tempo desde que pediu pulo
+var jumped := false
+# desenho entre dois passos de fisica (ver smooth_visual)
+var vis_p0 := Vector3.ZERO
+var vis_p1 := Vector3.ZERO
+var vis_tick := -1
+var vis_prop_y := 0.0
 var st := 0.0
 var facing := Vector3(0.0, 0.0, -1.0)
 var frozen := false
@@ -222,6 +243,18 @@ func step(delta: float) -> void:
 		if emote_t <= 0.0 or dead or disguise != "" or state != "livre" or want.length() > 0.1 or cmd["jump"] or cmd["punch"] or cmd["use"]:
 			emote = ""
 	var hv := Vector3(velocity.x, 0.0, velocity.z)
+	# pulo: vale um pouco depois de sair da beirada (coyote) e um pouco antes de tocar o chao
+	if floor_now:
+		air_t = 0.0
+		if velocity.y <= 0.01:
+			jumped = false
+	else:
+		air_t += delta
+	jump_buf += delta
+	if cmd["jump"] and not frozen and not dead and state != "soco":
+		jump_buf = 0.0
+	var can_jump := floor_now or (disguise == "" and air_t <= COYOTE and not jumped and velocity.y <= 0.0)
+	var want_jump := jump_buf <= JUMP_BUFFER if disguise == "" else (cmd["jump"] as bool)
 	match state:
 		"livre":
 			var sp := SPEED
@@ -230,16 +263,13 @@ func step(delta: float) -> void:
 					sp = PANIC_SPEED
 				elif disguise != "":
 					sp = PROP_SPEED
-			if not floor_now and disguise == "":
-				var air := hv + want * AIR_ACCEL * delta
-				if air.length() <= maxf(hv.length(), sp):
-					hv = air
-			elif disguise == "" and hv.length() > sp + 0.3 and hv.dot(want) > 0.0:
-				# vindo embalado de um deslize ou pulo: nao trava, vai freando
-				var keep := hv.length() - OVER_FRICTION * delta
-				hv = (hv.normalized() + want * 2.5 * delta).normalized() * maxf(sp, keep)
-			else:
+			if disguise != "":
+				# item nao tem embalo nem desliza: anda devagar e para onde mandou
 				hv = hv.move_toward(want * sp, ACCEL * delta)
+			elif floor_now:
+				hv = _ground_move(hv, want, sp, delta)
+			else:
+				hv = _air_move(hv, want, sp, delta)
 			if want.length() > 0.1:
 				facing = want.normalized()
 			if not frozen and disguise == "" and floor_now and not dead and (slide_edge or (slide_hold and landed)) and (slide_cd <= 0.0 or landed) and hv.length() > sp * 0.5:
@@ -247,10 +277,15 @@ func step(delta: float) -> void:
 				st = 0.0
 				slide_cd = SLIDE_CD
 				facing = hv.normalized()
-				hv = facing * minf(SLIDE_MAX, maxf(SLIDE_SPEED, hv.length() + SLIDE_BOOST))
+				# o arranque vira um empurrao curto, repartido pelos primeiros passos
+				var slide_to := minf(SLIDE_MAX, maxf(SLIDE_SPEED, hv.length() + SLIDE_BOOST))
+				slide_push = maxf(0.0, slide_to - hv.length())
+				slide_rate = slide_push / SLIDE_RAMP
 			elif not frozen:
-				if floor_now and cmd["jump"]:
+				if can_jump and want_jump and not dead:
 					velocity.y = PROP_JUMP if disguise != "" else JUMP
+					jumped = true
+					jump_buf = 9.0
 				if role == "cacador":
 					if cmd["whistle"] and whistle_cd <= 0.0:
 						whistle_cd = WHISTLE_CD
@@ -268,6 +303,10 @@ func step(delta: float) -> void:
 		"desliza":
 			if floor_now:
 				hv = hv.move_toward(Vector3.ZERO, SLIDE_FRICTION * delta)
+			if slide_push > 0.0:
+				var add := minf(slide_push, slide_rate * delta)
+				slide_push -= add
+				hv += facing * add
 			# curva um pouco pro lado que esta apertando
 			if want.length() > 0.1 and hv.length() > 0.5:
 				var cur_a := atan2(hv.x, hv.z)
@@ -277,11 +316,15 @@ func step(delta: float) -> void:
 					hv = Vector3(sin(na), 0.0, cos(na)) * hv.length()
 			if hv.length() > 0.5:
 				facing = hv.normalized()
-			if floor_now and cmd["jump"] and st > 0.12:
+			if can_jump and want_jump and st > 0.12:
 				velocity.y = JUMP
+				jumped = true
+				jump_buf = 9.0
+				slide_push = 0.0
 				state = "livre"
 				st = 0.0
-			elif st >= SLIDE_TIME or (st > 0.15 and hv.length() < SLIDE_STOP) or (st >= SLIDE_MIN and not slide_hold) or dead or disguise != "":
+			elif st >= SLIDE_TIME or (st > 0.15 and slide_push <= 0.0 and hv.length() < SLIDE_STOP) or (st >= SLIDE_MIN and not slide_hold) or dead or disguise != "":
+				slide_push = 0.0
 				state = "livre"
 				st = 0.0
 		"soco":
@@ -303,7 +346,7 @@ func step(delta: float) -> void:
 	else:
 		velocity.x = hv.x
 		velocity.z = hv.z
-		velocity.y -= GRAV * delta
+		velocity.y -= GRAV * (FALL_MULT if (velocity.y < 0.0 and disguise == "") else 1.0) * delta
 		move_and_slide()
 	moved = position.distance_to(before)
 	# disfarcado so gira enquanto anda de verdade: parado ou empurrando parede, congela
@@ -313,6 +356,78 @@ func step(delta: float) -> void:
 		rotation.y = lerp_angle(rotation.y, atan2(facing.x, facing.z), clampf(delta * turn, 0.0, 1.0))
 	# anima pela velocidade de verdade: empurrar parede nao faz o disfarce pular no lugar
 	_animate(delta, floor_now, speed())
+
+
+# ---------------------------------------------------------------- movimento (igual ao lutador.gd)
+
+func _friction(v: Vector3, delta: float) -> Vector3:
+	var l := v.length()
+	if l < 0.0001:
+		return Vector3.ZERO
+	var drop := maxf(l, STOP_SPEED) * FRICTION * delta
+	return v * (maxf(0.0, l - drop) / l)
+
+
+func _ground_move(hv: Vector3, want: Vector3, top: float, delta: float) -> Vector3:
+	var wl := want.length()
+	if wl < 0.05:
+		return _friction(hv, delta)
+	var w := want / wl
+	var target := top * minf(wl, 1.0)
+	var along := hv.dot(w)
+	if hv.length() > top + 0.3 and along > 0.0:
+		# vindo embalado de um deslize ou pulo: nao trava, vira o rumo levando a velocidade
+		var keep := maxf(target, hv.length() - OVER_FRICTION * delta)
+		var cur_a := atan2(hv.x, hv.z)
+		var diff := wrapf(atan2(w.x, w.z) - cur_a, -PI, PI)
+		var na := cur_a + clampf(diff, -OVER_TURN * delta, OVER_TURN * delta)
+		return Vector3(sin(na), 0.0, cos(na)) * keep
+	var side := _friction(hv - w * along, delta)
+	if along < 0.0:
+		along = minf(0.0, along + maxf(-along, STOP_SPEED) * FRICTION * delta)
+	if along < target:
+		var k := clampf(along / target, 0.0, 1.0)
+		along = minf(target, along + lerpf(GROUND_ACCEL, GROUND_ACCEL_END, k) * delta)
+	else:
+		along = maxf(target, along - maxf(along, STOP_SPEED) * FRICTION * delta)
+	return w * along + side
+
+
+func _air_move(hv: Vector3, want: Vector3, top: float, delta: float) -> Vector3:
+	if want.length() < 0.05:
+		return hv
+	var cap := maxf(hv.length(), top)
+	var out := hv + want * AIR_ACCEL * delta
+	if out.length() > cap:
+		out = out.normalized() * cap
+	return out
+
+
+# O corpo anda no passo de fisica (60 Hz) e a tela e desenhada na taxa do monitor: a partida
+# chama isto a cada quadro e o desenho (boneco ou item) fica entre a posicao do passo anterior
+# e a do atual. Parado, o deslocamento e zero exato: o disfarce continua igual a um item real.
+# Devolve a posicao desenhada (a camera segue ela).
+func smooth_visual() -> Vector3:
+	var pos := global_position
+	var tick := Engine.get_physics_frames()
+	if vis_tick < 0 or pos.distance_to(vis_p1) > 2.0:
+		vis_p0 = pos
+		vis_p1 = pos
+		vis_prop_y = prop_root.position.y
+	elif tick != vis_tick:
+		var nt := tick - vis_tick
+		vis_p0 = vis_p1 if nt <= 1 else vis_p1.lerp(pos, 1.0 - 1.0 / float(nt))
+		vis_p1 = pos
+		vis_prop_y = prop_root.position.y     # o pulinho que o _animate acabou de por
+	vis_tick = tick
+	var shown := vis_p0.lerp(pos, clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0))
+	# disfarcado e parado: no lugar exato ja, sem esperar o passo seguinte
+	if disguise != "" and (net_rest if puppet else speed() < 0.01):
+		shown = pos
+	var off := (shown - pos).rotated(Vector3.UP, -rotation.y)
+	model.position = off
+	prop_root.position = Vector3(off.x, vis_prop_y + off.y, off.z)
+	return shown
 
 
 func _animate(delta: float, floor_now: bool, spd: float) -> void:

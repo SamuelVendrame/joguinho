@@ -5,8 +5,9 @@ extends Control
 
 const UI = preload("res://ui.gd")
 
-const LIST := [["danca", "REQUEBRA"], ["torcida", "COMEMORA"], ["aceno", "ACENA"], ["triste", "LAMENTA"]]
-const TIMES := [8.0, 3.0, 2.5, 3.0]      # quanto tempo cada um dura (andar ou bater cancela antes)
+const LIST := [["danca", "REQUEBRA"], ["torcida", "COMEMORA"], ["aceno", "ACENA"], ["triste", "LAMENTA"],
+	["samba", "SAMBA"], ["pombo", "POMBO"]]      # novos sempre no fim: o indice vai pela rede
+const TIMES := [8.0, 3.0, 2.5, 3.0, 8.0, 6.0]      # quanto tempo cada um dura (andar ou bater cancela antes)
 const R_IN := 62.0
 const R_OUT := 190.0
 const CENTER := Vector2(640.0, 360.0)

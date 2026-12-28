@@ -13,6 +13,7 @@ const LutScript = preload("res://lutador.gd")
 const EmoteWheel = preload("res://emotes.gd")
 const FpArms = preload("res://fparms.gd")
 const VolScript = preload("res://voluntario.gd")
+const Roupas = preload("res://roupas.gd")
 const Estilo = preload("res://estilo.gd")
 const HudScript = preload("res://hud.gd")
 const UI = preload("res://ui.gd")
@@ -42,13 +43,13 @@ const SKINS := [Color(0.94, 0.82, 0.72), Color(0.89, 0.79, 0.68), Color(0.84, 0.
 const HAIRS := [Color(0.11, 0.11, 0.12), Color(0.29, 0.17, 0.09), Color(0.42, 0.29, 0.17), Color(0.7, 0.26, 0.12),
 	Color(0.85, 0.7, 0.29), Color(0.73, 0.73, 0.71)]
 const STYLES := ["curto", "curto", "comprido", "coque", "careca"]
-const NET_VERSION := 4         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
+const NET_VERSION := 6         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
 const NET_PORT := 24565        # a mesma porta da corrida e das cadeiras
 const MAX_CLIENTS := 15
 const SNAP_EVERY := 2          # um retrato a cada N passos de fisica (60 / 2 = 30 por segundo)
 const PING_EVERY := 30         # o host mede o atraso de cada cliente a cada N passos
 const GRACE_MAX := 0.12        # teto da folga de parry pra quem defende de longe (s)
-const STATES := ["livre", "soco", "parry", "rasteira", "levanta", "atordoado", "caido", "ko", "voadora", "pouso"]
+const STATES := ["livre", "soco", "parry", "rasteira", "levanta", "atordoado", "caido", "ko", "voadora", "pouso", "pisao"]
 
 enum { SETUP, INTRO, FIGHT, RESULT, CHAMP }
 
@@ -98,6 +99,16 @@ var fp_kick_side := 1.0
 var fp_state := ""
 var fp_was_floor := true
 var fp_last_look := Vector2.ZERO
+# O corpo anda no passo de fisica (60 Hz) e a camera e desenhada na taxa do monitor: guarda a
+# posicao do corpo nos dois ultimos passos e desenha no meio do caminho entre eles.
+var fp_p0 := Vector3.ZERO
+var fp_p1 := Vector3.ZERO
+var fp_tick := -1
+var fp_h_v := 0.0              # velocidade da altura dos olhos (mola: agacha e levanta sem estalo)
+var fp_fall := 0.0             # velocidade vertical do corpo no ar, pra medir o tranco do pouso
+var fp_sway := 0.0             # balanco lateral do passo
+var fp_kick_s := 0.0           # tranco de apanhar ja amaciado
+var smooth := {}               # lutador -> [posicao no passo anterior, no atual, numero do passo]
 var fp_arms: Node3D = null     # bracos e pernas da primeira pessoa (filho da camera)
 var hit_flash := 0.0
 var hit_rect: ColorRect = null
@@ -158,6 +169,7 @@ func _ready() -> void:
 	multiplayer.connected_to_server.connect(_on_connected)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_lost)
+	add_child(preload("res://sons_luta.gd").new())      # sons: o no observa a luta sozinho (ver sons_luta.gd)
 	_show_setup()
 
 
@@ -373,7 +385,7 @@ func _keys(mode: String) -> void:
 		"ip":
 			items = [["ENTER", "conecta"], ["ESC", "cancela"]]
 		"luta":
-			items = [["MOUSE", "olha"], ["WASD", "anda"], ["CLIQUE ESQ", "soco"], ["CLIQUE DIR", "parry"], ["SHIFT", "desliza (segura)"], ["ESPACO", "pulo"], ["PULO + CLIQUE", "voadora"], ["B", "emotes"]]
+			items = [["CLIQUE", "soco (no caido: pisao)"], ["CLIQUE DIR", "parry / segura: guarda"], ["SHIFT", "desliza"], ["ESPACO", "pulo"], ["PULO+CLIQUE", "voadora"], ["B", "emotes"]]
 		"fora":
 			items = [["CLIQUE", "joga um objeto na ilha"], ["B", "emotes"], ["F", "acelera"], ["ESC", "sai"]]
 		"fora_net":
@@ -537,6 +549,7 @@ func _start_tournament() -> void:
 	for i in n:
 		var cfg := _random_cfg(i, false)
 		cfg["name"] = list[i]["name"]
+		Roupas.veste(cfg, int(list[i]["peer"]))
 		list[i]["cfg"] = cfg
 	_build_tournament(list, {})
 	if net_mode == "host":
@@ -676,7 +689,10 @@ func _apply_duel(a: int, b: int, n: int, count: int) -> void:
 		mine.model.set_first_person(true)
 		fp_out = false
 		fp_eye = mine.position
+		fp_tick = -1
 		fp_h = FP_EYE
+		fp_h_v = 0.0
+		fp_kick_s = 0.0
 		fp_state = "livre"
 		fp_kick = 0.0
 		fp_last_look = Vector2(look_yaw, look_pitch)
@@ -854,7 +870,7 @@ func _entrant_cmd(i: int, f, delta: float) -> Dictionary:
 	e["held"] = bits
 	var fresh := bits & ~was
 	return {"move": mv, "punch": (fresh & 1) != 0, "parry": (fresh & 2) != 0, "sweep": (fresh & 4) != 0, "jump": (bits & 8) != 0,
-		"hold": (bits & 4) != 0, "look": yaw}
+		"hold": (bits & 4) != 0, "block": (bits & 2) != 0, "look": yaw}
 
 
 # Folga de parry pra quem defende de longe: uma fracao do vai-e-volta dele, com teto.
@@ -866,7 +882,7 @@ func _grace_for(i: int) -> float:
 
 
 func _bot_cmd(f, delta: float) -> Dictionary:
-	var out := {"move": Vector2.ZERO, "punch": false, "parry": false, "sweep": false, "jump": false}
+	var out := {"move": Vector2.ZERO, "punch": false, "parry": false, "sweep": false, "jump": false, "block": false}
 	var foe = f.foe
 	var a: Dictionary = ai[f]
 	a["cool"] = float(a["cool"]) - delta
@@ -883,12 +899,34 @@ func _bot_cmd(f, delta: float) -> Dictionary:
 		a["saw"] = foe.state
 		if foe.state == "soco" and dist < 2.0 and randf() < 0.4:
 			a["parry_in"] = 0.1
+			# metade das vezes so um toque (parry seco); na outra segura a guarda um tempo
+			a["block_for"] = randf_range(0.5, 1.4) if randf() < 0.5 else 0.0
+		if foe.state == "voadora" and dist < 4.0 and randf() < 0.25:
+			a["parry_in"] = 0.12
+			a["block_for"] = 0.0
+		# o outro caiu: as vezes vai la pisar
+		a["stomp_in"] = randf_range(0.05, 0.3) if (foe.state == "caido" and randf() < 0.55) else -1.0
+	# caiu: as vezes levanta antes da hora
+	if f.state != str(a.get("me", "")):
+		a["me"] = f.state
+		a["tech_at"] = randf_range(0.6, 1.0) if (f.state == "caido" and randf() < 0.35) else -1.0
+	if f.state == "caido" and float(a.get("tech_at", -1.0)) > 0.0 and f.st >= float(a["tech_at"]):
+		out["jump"] = true
 		if foe.state == "rasteira" and dist < 3.5 and randf() < 0.4:
 			a["jump_in"] = 0.08
 	if float(a["parry_in"]) >= 0.0:
 		a["parry_in"] = float(a["parry_in"]) - delta
 		if float(a["parry_in"]) < 0.0:
 			out["parry"] = true
+			a["block_t"] = float(a.get("block_for", 0.0))
+	# segurando a guarda: solta quando o tempo acaba, quando o outro fica aberto (hora de bater)
+	# ou antes de ela quebrar de cansaco
+	if float(a.get("block_t", 0.0)) > 0.0:
+		a["block_t"] = float(a["block_t"]) - delta
+		if foe.state == "atordoado" or foe.state == "caido" or (f.state == "parry" and f.st > f.PARRY_HOLD - 0.7):
+			a["block_t"] = 0.0
+		else:
+			out["block"] = true
 	if float(a["jump_in"]) >= 0.0:
 		a["jump_in"] = float(a["jump_in"]) - delta
 		if float(a["jump_in"]) < 0.0:
@@ -905,10 +943,29 @@ func _bot_cmd(f, delta: float) -> Dictionary:
 	if near_edge:
 		mv = (mv * 0.25 - me.normalized()).normalized()
 	out["move"] = mv
+	# pisao: chega perto do caido e pisa (o soco perto de quem esta no chao vira pisao)
+	if float(a.get("stomp_in", -1.0)) >= 0.0 and foe.state == "caido" and not foe.stomped and f.state == "livre":
+		a["stomp_in"] = maxf(0.0, float(a["stomp_in"]) - delta)
+		if not near_edge:
+			out["move"] = dir
+		if float(a["stomp_in"]) <= 0.0 and dist < f.PISAO_RANGE - 0.15 and foe.st < f.DOWN_TIME - 0.3:
+			out["punch"] = true
+			a["stomp_in"] = -1.0
+			a["cool"] = randf_range(0.5, 0.9)
+		return out
 	if float(a["cool"]) <= 0.0:
 		a["cool"] = randf_range(0.45, 1.1)
 		var roll := randf()
-		if dist < 1.35 and roll < 0.65:
+		# o outro esta de guarda fechada: a rasteira passa por baixo (soco tambem serve, vai gastando)
+		var turtle: bool = foe.state == "parry" and foe.st > 0.3
+		if turtle and dist < 3.0 and roll < 0.5 and not near_edge and (me + dir * 4.6).length() < radius - 0.8:
+			out["sweep"] = true
+			out["move"] = dir
+		elif dist < 2.0 and roll >= 0.58 and roll < 0.68 and f.parry_cd <= 0.0 and f.state == "livre" and foe.state != "caido" and foe.state != "atordoado":
+			# de vez em quando fecha a guarda e espera o outro vir
+			out["parry"] = true
+			a["block_t"] = randf_range(0.8, 2.4)
+		elif dist < 1.35 and roll < 0.65:
 			out["punch"] = true
 		elif dist < 3.0 and roll > 0.7 and not near_edge and (me + dir * 4.6).length() < radius - 0.8:
 			out["sweep"] = true
@@ -991,9 +1048,14 @@ func _update_thrown(delta: float) -> void:
 			node.rotation += Vector3(7.0, 3.0, 5.0) * delta
 			keep.append(t)
 			continue
+		var at: Vector3 = t["to"]
+		var from0: Vector3 = t["from"]
+		var travel := Vector3(at.x - from0.x, 0.0, at.z - from0.z)
+		var after := float(t["t"]) - float(t["dur"])
 		if not t["landed"]:
 			t["landed"] = true
-			var at: Vector3 = t["to"]
+			# caiu fora da ilha (ela encolhe): nao para no ar, segue caindo no vazio
+			t["miss"] = Vector2(at.x, at.z).length() > island_shape.radius + 0.1
 			node.position = at + Vector3.UP * 0.1
 			if state == FIGHT and net_mode != "client":
 				for f in [fa, fb]:
@@ -1002,8 +1064,27 @@ func _update_thrown(delta: float) -> void:
 					var d: Vector3 = f.global_position - at
 					d.y = 0.0
 					if d.length() < 1.2:
+						# o empurrao sai do ponto da pancada, puxado pro rumo em que o objeto
+						# vinha, e e mais forte em cheio do que de raspao
 						var away := d.normalized() if d.length() > 0.05 else Vector3(1.0, 0.0, 0.0)
-						f.take_hit(4.0, away * 3.5 + Vector3.UP * 2.0, 0.2)
+						if travel.length() > 0.1:
+							away = (away * 0.65 + travel.normalized() * 0.35).normalized()
+						var force := lerpf(4.3, 2.6, d.length() / 1.2)
+						f.take_hit(4.0, away * force + Vector3.UP * 2.0, 0.2)
+		if bool(t.get("miss", false)):
+			# continua o arco com a velocidade que tinha ao passar pela altura do chao
+			var vh := travel / float(t["dur"])
+			node.position = at + vh * after + Vector3.DOWN * (4.0 * PI / float(t["dur"]) * after + 12.0 * after * after)
+			node.rotation += Vector3(7.0, 3.0, 5.0) * delta
+			if node.position.y < -9.0:
+				node.queue_free()
+				continue
+		elif after < 0.7:
+			# quica umas duas vezes, cada vez mais baixo, e escorrega um palmo antes de parar
+			var fade := exp(-after * 6.0)
+			var slip := travel.normalized() * 0.35 * (1.0 - fade) if travel.length() > 0.1 else Vector3.ZERO
+			node.position = at + slip + Vector3.UP * (0.1 + absf(sin(after * 13.0)) * 0.45 * fade)
+			node.rotation += Vector3(7.0, 3.0, 5.0) * delta * fade
 		if float(t["t"]) > float(t["dur"]) + 3.0:
 			node.queue_free()
 		else:
@@ -1172,12 +1253,19 @@ func _fight(delta: float) -> void:
 		# golpe comecou: avisa os clientes na hora, sem esperar o proximo retrato
 		if f.state != seen.get(k, ""):
 			seen[k] = f.state
-			if f.state == "soco" or f.state == "rasteira" or f.state == "parry" or f.state == "voadora":
+			if f.state == "soco" or f.state == "rasteira" or f.state == "parry" or f.state == "voadora" or f.state == "pisao":
 				if debug_events:
 					ev_log.append([k, "inicio_" + f.state])
 				if net_mode == "host":
 					rpc("net_act", k, STATES.find(f.state))
 					snap_now = true
+		# marcas de pancada (tipo + direcao): o cliente reage e congela igual. Vao pelo mesmo aviso
+		# dos golpes, com 32 somado pra nao confundir com numero de estado.
+		for code in f.fx:
+			if net_mode == "host":
+				rpc("net_act", k, 32 + int(code))
+				snap_now = true
+		f.fx.clear()
 		if f.global_position.y < FALL_Y and not f.dead:
 			f.dead = true
 			f.state = "ko"
@@ -1305,6 +1393,7 @@ func _update_hud() -> void:
 
 func _process(delta: float) -> void:
 	_net_pump()
+	_smooth_bodies()
 	var mine = null
 	if _playing() and state != SETUP and state != CHAMP:
 		mine = fa if human_i == ia else fb
@@ -1332,6 +1421,35 @@ func _process(delta: float) -> void:
 	cam.look_at(mid * 0.75 + Vector3(0.0, 0.9, 0.0), Vector3.UP)
 
 
+# Os corpos andam no passo de fisica (60 Hz); num monitor de 144 Hz o boneco do adversario
+# andava aos soquinhos na frente de uma camera lisa. Aqui o boneco (so o desenho, filho do
+# corpo) e posto entre a posicao do passo anterior e a do atual. Golpe e colisao nao mudam.
+func _smooth_bodies() -> void:
+	var tick := Engine.get_physics_frames()
+	var frac := clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
+	for f in [fa, fb]:
+		if f == null or not is_instance_valid(f) or f.model == null:
+			continue
+		var pos: Vector3 = f.global_position
+		if not smooth.has(f):
+			if smooth.size() > 8:
+				smooth.clear()     # lutadores de duelos passados
+			smooth[f] = [pos, pos, tick]
+		var rec: Array = smooth[f]
+		var p1: Vector3 = rec[1]
+		if pos.distance_to(p1) > 2.0:
+			rec[0] = pos
+			rec[1] = pos
+		elif tick != int(rec[2]):
+			var nt := tick - int(rec[2])
+			rec[0] = p1 if nt <= 1 else p1.lerp(pos, 1.0 - 1.0 / float(nt))
+			rec[1] = pos
+		rec[2] = tick
+		var p0: Vector3 = rec[0]
+		var shown: Vector3 = p0.lerp(pos, frac)
+		f.model.position = (shown - pos).rotated(Vector3.UP, -f.rotation.y)
+
+
 # Camera da primeira pessoa. Nao segue a animacao do boneco (isso deixava a tela torta): a
 # altura dos olhos e uma por estado (em pe, deslizando, no chao), com passagem suave; por cima
 # vao um balanco de passo pequeno, o afundo de quando aterrissa, o tranco de quando apanha e o
@@ -1344,6 +1462,21 @@ func _first_person(mine, delta: float) -> void:
 	var st_name: String = mine.state
 	var on_floor: bool = mine.net_floor if mine.puppet else mine.is_on_floor()
 	var speed: float = mine.net_speed if mine.puppet else Vector2(mine.velocity.x, mine.velocity.z).length()
+	# onde o corpo esta agora, entre o passo de fisica anterior e o atual
+	var base: Vector3 = mine.global_position
+	var tick := Engine.get_physics_frames()
+	if fp_tick < 0 or base.distance_to(fp_p1) > 2.0:
+		fp_p0 = base       # comecou agora ou foi posto em outro lugar
+		fp_p1 = base
+	elif tick != fp_tick:
+		# se passaram varios passos num quadro so (video lento), o "anterior" e estimado
+		var nt := tick - fp_tick
+		fp_p0 = fp_p1 if nt <= 1 else fp_p1.lerp(base, 1.0 - 1.0 / float(nt))
+		fp_p1 = base
+		if not on_floor:
+			fp_fall = (fp_p1.y - fp_p0.y) * float(Engine.physics_ticks_per_second)
+	fp_tick = tick
+	fp_eye = fp_p0.lerp(fp_p1, clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0))
 	# altura dos olhos
 	var h := FP_EYE
 	match st_name:
@@ -1359,17 +1492,29 @@ func _first_person(mine, delta: float) -> void:
 			h = FP_EYE - 0.05
 		"caido", "ko":
 			h = 0.42
-	fp_h = lerpf(fp_h, h, 1.0 - exp(-delta * (9.0 if h > fp_h else 15.0)))
-	# aterrissou: afunda um tico e volta
-	if on_floor and not fp_was_floor and st_name == "livre":
-		fp_dip = 0.11
+	# aterrissou: o tranco entra como velocidade na mola da altura (afunda um tico e volta)
+	if on_floor and not fp_was_floor and (st_name == "livre" or st_name == "rasteira" or st_name == "levanta"):
+		fp_h_v -= clampf(-fp_fall * 0.3, 0.8, 3.0)
+		fp_fall = 0.0
 	fp_was_floor = on_floor
-	fp_dip = lerpf(fp_dip, 0.0, 1.0 - exp(-delta * 9.0))
-	# passo
-	if st_name == "livre" and on_floor and speed > 0.6:
-		fp_step += delta * (5.0 + speed * 1.3)
-	var bob := absf(sin(fp_step)) * 0.022 if (st_name == "livre" and on_floor and speed > 0.6) else 0.0
-	fp_bob = lerpf(fp_bob, bob, 1.0 - exp(-delta * 12.0))
+	# mola sem repique: sai devagar, anda e encosta devagar (o lerp antigo dava um degrau no
+	# primeiro quadro). Desce mais rapido do que sobe.
+	var w := 17.0 if h < fp_h else 13.0
+	var left := minf(delta, 0.1)
+	while left > 0.0:
+		var dt := minf(left, 1.0 / 120.0)
+		left -= dt
+		fp_h_v += (w * w * (h - fp_h) - 2.0 * w * fp_h_v) * dt
+		fp_h += fp_h_v * dt
+	fp_dip = 0.0
+	# passo: sobe e desce duas vezes por passada e vai um tico pros lados, seguindo o quanto
+	# andou; o peso entra e sai aos poucos pra nao dar tranco ao parar
+	var walking: bool = (st_name == "livre" or st_name == "levanta") and on_floor and speed > 0.6
+	if walking:
+		fp_step += delta * minf(speed, 7.0) * 1.8
+	fp_bob = lerpf(fp_bob, clampf(speed / 5.6, 0.0, 1.0) if walking else 0.0, 1.0 - exp(-delta * 9.0))
+	var bob_y := sin(fp_step * 2.0) * 0.014 * fp_bob
+	fp_sway = sin(fp_step) * 0.009 * fp_bob
 	# apanhou: tranco pra cima e pro lado, que morre rapido
 	if st_name != fp_state:
 		if st_name == "atordoado" or st_name == "caido":
@@ -1380,25 +1525,22 @@ func _first_person(mine, delta: float) -> void:
 	if mine.blocked_t < 0.03:
 		fp_kick = maxf(fp_kick, 0.35)
 	fp_kick = lerpf(fp_kick, 0.0, 1.0 - exp(-delta * 7.0))
-	var base: Vector3 = mine.global_position
-	fp_eye = fp_eye.lerp(base, 1.0 - exp(-delta * 45.0))
-	if fp_eye.distance_to(base) > 2.0:
-		fp_eye = base
+	fp_kick_s = lerpf(fp_kick_s, fp_kick, 1.0 - exp(-delta * 45.0))
 	var look := Vector3(sin(yaw), 0.0, cos(yaw))
-	var eye := fp_eye + Vector3.UP * (fp_h + fp_bob - fp_dip) + look * FP_AHEAD
+	var right := Vector3(-look.z, 0.0, look.x)
+	var eye := fp_eye + Vector3.UP * (fp_h + bob_y) + look * FP_AHEAD + right * fp_sway
 	eye.y = maxf(eye.y, fp_eye.y + 0.3)
-	# inclinacao: de lado quando anda de lado (pouco), deitado no deslize, tonto quando apanha
+	# inclinacao: um tico pro lado quando anda de lado, tonto quando apanha. No deslize a tela
+	# fica reta (deitada parecia "animacao", nao movimento).
 	var side := 0.0
 	if not mine.puppet:
-		side = Vector3(mine.velocity.x, 0.0, mine.velocity.z).dot(Vector3(-look.z, 0.0, look.x)) / 5.6
-	var roll := clampf(side, -1.0, 1.0) * 0.022
+		side = Vector3(mine.velocity.x, 0.0, mine.velocity.z).dot(right) / 5.6
+	var roll := clampf(side, -1.0, 1.0) * 0.02
 	if st_name == "atordoado":
 		roll += sin(Time.get_ticks_msec() * 0.012) * 0.05
 	elif st_name == "caido" or st_name == "ko":
 		roll = 0.3
-	elif st_name == "rasteira":
-		roll = -0.07
-	roll += fp_kick * 0.1 * fp_kick_side
+	roll += fp_kick_s * 0.1 * fp_kick_side
 	fp_roll = lerpf(fp_roll, roll, 1.0 - exp(-delta * 10.0))
 	# dancando: a camera sai dos olhos e mostra o proprio boneco de frente
 	var out_now: bool = mine.emote != "" and mine.state == "livre"
@@ -1417,10 +1559,11 @@ func _first_person(mine, delta: float) -> void:
 		cam.look_at(mine.global_position + Vector3.UP * 0.9, Vector3.UP)
 		return
 	# campo de visao: abre conforme passa da velocidade de corrida (deslize, voadora, embalo)
-	var want_fov := FP_FOV + clampf((speed - 5.8) * 2.6, 0.0, 16.0)
-	cam.fov = lerpf(cam.fov, want_fov, 1.0 - exp(-delta * 7.0))
+	# (pouco: abrir demais de uma vez parecia zoom de efeito)
+	var want_fov := FP_FOV + clampf((speed - 6.0) * 1.8, 0.0, 9.0)
+	cam.fov = lerpf(cam.fov, want_fov, 1.0 - exp(-delta * 5.0))
 	cam.position = eye
-	cam.rotation = Vector3(look_pitch + fp_kick * 0.09, yaw + PI, fp_roll)
+	cam.rotation = Vector3(look_pitch + fp_kick_s * 0.09, yaw + PI, fp_roll)
 	if fp_arms != null:
 		var dl := Vector2(wrapf(yaw - fp_last_look.x, -PI, PI), look_pitch - fp_last_look.y)
 		fp_last_look = Vector2(yaw, look_pitch)
@@ -1498,6 +1641,7 @@ func _leave_net(msg: String) -> void:
 func _on_connected() -> void:
 	status = ""
 	rpc_id(1, "net_hello", str(HudScript.saved_name()), net_version_n)
+	rpc_id(1, "net_roupa", Roupas.carrega())
 	_setup_text()
 
 
@@ -1598,6 +1742,14 @@ func net_hello(player_name: String, version: int) -> void:
 		rpc_id(id, "net_start", roster, {"outs": outs, "duel": dl, "state": state})
 
 
+# Roupa escolhida pelo cliente (guarda-roupa). Vem logo depois do net_hello; o host limpa o texto
+# antes de guardar (roupas.gd) e usa na hora de montar a lista.
+@rpc("any_peer", "call_remote", "reliable")
+func net_roupa(code: String) -> void:
+	if net_mode == "host":
+		Roupas.recebe(multiplayer.get_remote_sender_id(), code)
+
+
 @rpc("authority", "call_remote", "reliable")
 func net_refuse(msg: String) -> void:
 	if net_mode == "client":
@@ -1691,7 +1843,9 @@ func _client_event(what: String, a: Array) -> void:
 				_update_list()
 		"act":
 			var f = fa if int(a[0]) == 0 else fb
-			if f != null and int(a[1]) >= 0 and int(a[1]) < STATES.size():
+			if f != null and int(a[1]) >= 32:
+				f.net_fx(int(a[1]) - 32)
+			elif f != null and int(a[1]) >= 0 and int(a[1]) < STATES.size():
 				f.net_act(STATES[int(a[1])])
 		"throw":
 			_throw(a[0], a[1], int(a[2]))

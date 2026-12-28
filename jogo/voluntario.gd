@@ -6,13 +6,17 @@ extends Node3D
 #      number (String), mustache, glasses, detail (bool; false = versao leve pra plateia)
 
 const Estilo = preload("res://estilo.gd")
+const EmotePoses = preload("res://emote_poses.gd")
+const Roupas = preload("res://roupas.gd")
 
 const SUIT := Color(0.949, 0.404, 0.11)
 const SEAM := Color(0.812, 0.298, 0.047)
 const INK := Color(0.082, 0.09, 0.11)
 const HIP_Y := 0.87
 const POSE_KEYS := ["pivot_x", "pivot_y", "pivot_z", "body_x", "body_y", "body_z", "head_x",
-	"sway", "splay", "leg0_x", "leg1_x", "knee0", "knee1", "arm0_x", "arm1_x", "arm0_z", "arm1_z", "elb0", "elb1"]
+	"sway", "splay", "leg0_x", "leg1_x", "knee0", "knee1", "arm0_x", "arm1_x", "arm0_z", "arm1_z", "elb0", "elb1",
+	"hips_x", "lean_z", "head_y", "head_z",     # cambalhota em volta do quadril, corpo inteiro de lado, cabeca virando/tombando
+	"hips_y"]                                   # giro do quadril em pe (samba, pombo)
 
 var pivot: Node3D
 var hips: Node3D
@@ -28,6 +32,18 @@ var mouth_open: MeshInstance3D
 var detail := true
 var guard := false     # lutador: punhos levantados quando esta parado ou andando
 var fp := false        # este boneco e visto pelos proprios olhos (camera na cabeca)
+# Lutador do duelo (fight = true): os golpes e as pancadas sao curvas no tempo (antecipacao,
+# impacto, recuperacao) em vez de alvos fixos. Quem anima preenche estes campos antes de animate().
+# Os outros jogos nao ligam `fight` e continuam com as poses de sempre.
+var fight := false
+var alt := false       # soco: troca a mao que bate
+var perfect := true    # parry: ainda na janela perfeita
+var strain := 0.0      # guarda: 0 = descansada, 1 = quebrando (treme e cede)
+var jolt_t := 9.0      # guarda: tempo desde a ultima pancada segurada
+var hit_kind := -1     # pancada: 0 soco, 1 voadora, 6 rebatido (foi aparado), 7 guarda quebrada; -1 generica
+var hit_ang := 0.0     # pancada: de onde veio (0 = de frente, PI = por tras, + = pela esquerda do boneco)
+var stomp_t := 9.0     # caido: tempo desde que levou pisao
+var down_left := 9.0   # caido: quanto falta pra levantar (pra comecar a sentar antes)
 var walk_phase := 0.0
 var clock := 0.0
 var cur := {}
@@ -66,6 +82,7 @@ func build(cfg: Dictionary) -> void:
 	for k in POSE_KEYS:
 		cur[k] = tgt[k]
 	_apply()
+	Roupas.apply(self, cfg)
 
 
 # ---------------------------------------------------------------- pecas
@@ -305,6 +322,8 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 	clock += delta
 	_rest()
 	var shocked := false
+	if EmotePoses.has(state):
+		EmotePoses.fill(tgt, clock, state)      # emotes que moram em emote_poses.gd (samba, pombo)
 	match state:
 		"andando":
 			walk_phase += delta * (4.0 + speed * 1.5)
@@ -319,6 +338,18 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 			tgt["elb1"] = -0.6
 			tgt["body_x"] = 0.08
 			tgt["pivot_y"] = absf(cos(walk_phase)) * 0.03
+		"soco" when fight:
+			_pose_punch(p)
+		"parry" when fight:
+			_pose_guard(p)
+		"pisao":
+			_pose_stomp(p)
+		"atordoado" when fight:
+			shocked = true
+			_pose_hurt(p)
+		"caido" when fight:
+			shocked = true
+			_pose_down(p)
 		"soco":
 			# a mao de tras fica na guarda; a da frente arma atras e estica
 			tgt["arm0_x"] = -1.0
@@ -506,9 +537,13 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 			tgt["knee0"] = 0.2
 			tgt["knee1"] = 0.25
 			tgt["pivot_y"] = -0.02 + sin(clock * 2.6) * 0.008
-	var k := clampf(delta * (28.0 if (state == "soco" or state == "parry" or state == "voadora" or (state == "atordoado" and p < 0.14)) else 18.0), 0.0, 1.0)
+	var quick: bool = state == "soco" or state == "parry" or state == "voadora" or state == "pisao" or (state == "atordoado" and p < (0.5 if fight else 0.14)) or (fight and state == "caido" and (p < 0.4 or stomp_t < 0.3))
+	var k := clampf(delta * (28.0 if quick else 18.0), 0.0, 1.0)
+	var hx: float = cur["hips_x"]
 	for key in POSE_KEYS:
 		cur[key] = lerpf(cur[key], tgt[key], k)
+	# a cambalhota da volta inteira: vai pelo caminho curto e nao desenrola ao voltar pro zero
+	cur["hips_x"] = wrapf(hx + wrapf(tgt["hips_x"] - hx, -PI, PI) * k, -PI, PI)
 	_apply()
 	# rosto: pisca, e abre a boca quando leva pancada
 	var blink := 0.1 if fmod(clock, 3.7) < 0.12 else 1.0
@@ -519,12 +554,337 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 	mouth_line.visible = not shocked
 
 
+# ---------------------------------------------------------------- poses de luta (fight = true)
+
+func _ease(x: float) -> float:
+	var c := clampf(x, 0.0, 1.0)
+	return c * c * (3.0 - 2.0 * c)
+
+
+# Guarda de luta nos dois bracos (o ponto de partida dos golpes).
+func _fists_up() -> void:
+	tgt["arm0_x"] = -1.0
+	tgt["arm1_x"] = -0.95
+	tgt["elb0"] = -1.75
+	tgt["elb1"] = -1.8
+	tgt["arm0_z"] = 0.25
+	tgt["arm1_z"] = -0.25
+
+
+# Soco: p = 0..1 no tempo todo do golpe. Arma (tronco gira pra tras, peso na perna de tras),
+# estica (tronco gira por cima, passo a frente, passa um pouco do ponto) e recolhe pra guarda.
+# `alt` troca a mao, entao dois socos seguidos saem direita/esquerda.
+func _pose_punch(p: float) -> void:
+	var h := "0" if alt else "1"            # braco que bate
+	var sg := -1.0 if alt else 1.0          # espelha o que e de lado
+	_fists_up()
+	tgt["leg" + h + "_x"] = 0.3
+	tgt["leg" + ("1" if alt else "0") + "_x"] = -0.3
+	tgt["knee" + h] = 0.3
+	if p < 0.44:
+		# armando: e o aviso pra quem vai aparar, entao e bem legivel
+		var u := _ease(p / 0.3)
+		tgt["arm" + h + "_x"] = lerpf(-0.95, 0.55, u)
+		tgt["elb" + h] = -2.1
+		tgt["arm" + h + "_z"] = sg * 0.15
+		tgt["body_y"] = sg * 0.6 * u
+		tgt["head_y"] = -sg * 0.45 * u       # o olho fica no alvo enquanto o ombro vai pra tras
+		tgt["body_x"] = -0.08 * u
+		tgt["pivot_y"] = -0.05 * u
+		tgt["pivot_z"] = -0.04 * u
+		tgt["knee0"] = 0.3
+		tgt["knee1"] = 0.3
+	elif p < 0.74:
+		# estica: nos primeiros instantes passa do ponto (o ombro vai junto), depois assenta
+		var over := 1.0 - _ease((p - 0.44) / 0.14)
+		tgt["arm" + h + "_x"] = -1.55 - 0.1 * over
+		tgt["elb" + h] = -0.05
+		tgt["arm" + h + "_z"] = -sg * 0.12
+		tgt["body_y"] = -sg * (0.5 + 0.2 * over)
+		tgt["head_y"] = sg * 0.35
+		tgt["body_x"] = 0.2 + 0.08 * over
+		tgt["pivot_z"] = 0.1 + 0.05 * over
+		tgt["pivot_y"] = -0.04
+		tgt["leg" + ("1" if alt else "0") + "_x"] = -0.55
+		tgt["knee" + ("1" if alt else "0")] = 0.45
+		tgt["leg" + h + "_x"] = 0.45
+		tgt["knee" + h] = 0.2
+		# a outra mao fecha no queixo
+		tgt["elb" + ("1" if alt else "0")] = -2.05
+	else:
+		# recolhe: o braco volta dobrando, o tronco desvira
+		var r := _ease((p - 0.74) / 0.26)
+		tgt["arm" + h + "_x"] = lerpf(-1.4, -0.95, r)
+		tgt["elb" + h] = lerpf(-0.9, -1.8, r)
+		tgt["body_y"] = -sg * 0.3 * (1.0 - r)
+		tgt["body_x"] = 0.12 * (1.0 - r)
+		tgt["pivot_z"] = 0.06 * (1.0 - r)
+
+
+# Defesa: p = segundos desde que levantou. Na janela perfeita os antebracos cruzam alto na frente
+# do rosto (sobem passando do ponto); segurando, vira guarda fechada: mais baixa, encolhida,
+# respirando. `strain` faz os bracos tremerem e cederem perto de quebrar; `jolt_t` e o tranco
+# de cada pancada segurada.
+func _pose_guard(p: float) -> void:
+	tgt["leg0_x"] = -0.3
+	tgt["leg1_x"] = 0.2
+	tgt["knee0"] = 0.35
+	tgt["knee1"] = 0.45
+	tgt["head_x"] = 0.15
+	if perfect:
+		var up := 1.0 - _ease(p / 0.1)      # sobe forte e assenta
+		tgt["arm0_x"] = -1.5 - 0.3 * up
+		tgt["arm1_x"] = -1.5 - 0.3 * up
+		tgt["elb0"] = -1.5
+		tgt["elb1"] = -1.5
+		tgt["arm0_z"] = 0.6
+		tgt["arm1_z"] = -0.6
+		tgt["body_x"] = 0.12
+		tgt["pivot_y"] = -0.05 + 0.04 * up
+	else:
+		var breath := sin(clock * 3.2) * 0.02
+		var tr := strain * strain
+		var shake := sin(clock * 43.0) * 0.07 * tr
+		tgt["arm0_x"] = -1.2 + breath + shake + 0.3 * tr
+		tgt["arm1_x"] = -1.2 + breath - shake + 0.3 * tr
+		tgt["elb0"] = -1.95
+		tgt["elb1"] = -1.95
+		tgt["arm0_z"] = 0.38
+		tgt["arm1_z"] = -0.38
+		tgt["body_x"] = 0.22 + 0.1 * tr
+		tgt["body_z"] = sin(clock * 37.0) * 0.035 * tr
+		tgt["head_x"] = 0.25
+		tgt["pivot_y"] = -0.07 - 0.04 * tr
+		tgt["knee0"] = 0.55 + 0.15 * tr
+		tgt["knee1"] = 0.65 + 0.15 * tr
+		tgt["leg0_x"] = -0.42
+		tgt["leg1_x"] = 0.22
+	if jolt_t < 0.4:
+		# pancada na guarda: o corpo todo recua e volta
+		var j := exp(-jolt_t * 11.0) * cos(jolt_t * 16.0)
+		tgt["body_x"] -= 0.38 * j
+		tgt["head_x"] -= 0.25 * j
+		tgt["pivot_z"] = -0.12 * j
+		tgt["arm0_x"] += 0.3 * j
+		tgt["arm1_x"] += 0.3 * j
+		tgt["elb0"] -= 0.25 * j
+		tgt["elb1"] -= 0.25 * j
+		tgt["pivot_y"] -= 0.04 * j
+
+
+# Pisao em quem esta no chao: p = 0..1. Levanta o joelho bem alto com os bracos abrindo pra
+# equilibrar (antecipacao), desce o pe com o corpo todo (impacto), volta.
+func _pose_stomp(p: float) -> void:
+	tgt["head_x"] = 0.5
+	if p < 0.42:
+		var u := _ease(p / 0.34)
+		tgt["leg1_x"] = -1.55 * u
+		tgt["knee1"] = 1.95 * u
+		tgt["knee0"] = 0.12
+		tgt["body_x"] = -0.22 * u
+		tgt["pivot_y"] = 0.05 * u
+		tgt["arm0_x"] = 0.35 * u
+		tgt["arm1_x"] = 0.35 * u
+		tgt["arm0_z"] = -1.2 * u
+		tgt["arm1_z"] = 1.2 * u
+		tgt["elb0"] = -0.9
+		tgt["elb1"] = -0.9
+	elif p < 0.7:
+		var dig := 1.0 - _ease((p - 0.5) / 0.2)       # afunda no impacto e solta
+		tgt["leg1_x"] = -0.8
+		tgt["knee1"] = 0.15
+		tgt["leg0_x"] = 0.35
+		tgt["knee0"] = 0.75 + 0.2 * dig
+		tgt["body_x"] = 0.55 + 0.12 * dig
+		tgt["pivot_y"] = -0.14 - 0.05 * dig
+		tgt["pivot_z"] = 0.1
+		tgt["arm0_x"] = -0.55
+		tgt["arm1_x"] = -0.55
+		tgt["arm0_z"] = -0.35
+		tgt["arm1_z"] = 0.35
+		tgt["elb0"] = -0.6
+		tgt["elb1"] = -0.6
+		tgt["head_x"] = 0.65
+	else:
+		var r := _ease((p - 0.7) / 0.3)
+		_fists_up()
+		tgt["leg1_x"] = -0.5 * (1.0 - r)
+		tgt["knee0"] = 0.6 * (1.0 - r) + 0.2
+		tgt["body_x"] = 0.4 * (1.0 - r)
+		tgt["pivot_y"] = -0.1 * (1.0 - r)
+		tgt["head_x"] = 0.5 * (1.0 - r)
+
+
+# Levou pancada em pe: p = segundos desde a pancada. O corpo vai pro lado contrario de onde veio
+# o golpe (frente, lado, costas) num tranco e volta balancando, cada vez menos (mola amortecida);
+# a cabeca atrasa um tico. Depois sobra so a tontura. Tipos com cara propria: voadora (cambalhota
+# no ar e aterrissa agachado), rebatido (o braco que bateu volta pra tras), guarda quebrada
+# (bracos escancarados e depois o corpo pendurado).
+func _pose_hurt(p: float) -> void:
+	var cx := cos(hit_ang)       # 1 = veio de frente (vai pra tras)
+	var sx := sin(hit_ang)       # 1 = veio da esquerda do boneco (vai pra direita)
+	var env := exp(-p * 5.5)
+	var d := env * cos(p * 13.0)
+	var d_head := exp(-maxf(0.0, p - 0.04) * 5.5) * cos(maxf(0.0, p - 0.04) * 13.0)
+	var calm := 1.0 - env
+	# tontura de fundo (o que sobra quando o tranco morre)
+	tgt["body_x"] = (-0.2 + sin(clock * 9.0) * 0.07) * calm
+	tgt["body_z"] = sin(clock * 7.0) * 0.14 * calm
+	tgt["head_x"] = (-0.2 + sin(clock * 11.0) * 0.1) * calm
+	# bracos meio caidos balancando (abertos em T ficava duro)
+	tgt["arm0_z"] = -0.4
+	tgt["arm1_z"] = 0.4
+	tgt["arm0_x"] = -0.2 + sin(clock * 6.0) * 0.15
+	tgt["arm1_x"] = -0.2 - sin(clock * 6.0) * 0.15
+	tgt["elb0"] = -0.9
+	tgt["elb1"] = -0.9
+	tgt["knee0"] = 0.3
+	tgt["knee1"] = 0.3
+	tgt["leg0_x"] = -0.15 * calm
+	tgt["leg1_x"] = -0.15 * calm
+	if hit_kind == 7:
+		_pose_guard_broken(p)
+		return
+	if hit_kind == 1:
+		_pose_kicked(p, cx)
+		return
+	# tranco na direcao do golpe
+	tgt["body_x"] += -0.7 * cx * d
+	tgt["body_z"] += 0.6 * sx * d
+	tgt["head_x"] += -0.75 * cx * d_head
+	tgt["head_z"] = 0.55 * sx * d_head
+	tgt["head_y"] = -0.7 * sx * env
+	tgt["pivot_x"] = -0.16 * cx * env
+	tgt["lean_z"] = 0.2 * sx * env
+	tgt["pivot_y"] = -0.05 * env
+	# os bracos largam a guarda e voam pro lado contrario do corpo
+	tgt["arm0_x"] = lerpf(tgt["arm0_x"], -0.95 * cx, env)
+	tgt["arm1_x"] = lerpf(tgt["arm1_x"], -0.95 * cx, env)
+	tgt["arm0_z"] = -0.4 - 0.9 * env + 0.5 * sx * env
+	tgt["arm1_z"] = 0.4 + 0.9 * env + 0.5 * sx * env
+	tgt["elb0"] = -0.9 + 0.5 * env
+	tgt["elb1"] = -0.9 + 0.5 * env
+	# passo de quem perdeu o pe: uma perna vai pra onde o corpo foi
+	tgt["leg0_x"] += 0.45 * cx * env
+	tgt["leg1_x"] += -0.3 * cx * env
+	tgt["knee0"] += 0.25 * env
+	tgt["splay"] = 0.12 * absf(sx) * env
+	if hit_kind == 6:
+		# foi aparado: o braco do soco e jogado pra cima e pra tras, o tronco abre
+		var e2 := exp(-p * 3.2)
+		var h := "0" if alt else "1"
+		var sg := -1.0 if alt else 1.0
+		tgt["arm" + h + "_x"] = 0.9 * e2 - 2.2 * e2 * e2
+		tgt["arm" + h + "_z"] = sg * (0.7 + 0.9 * e2)
+		tgt["elb" + h] = -0.3
+		tgt["body_y"] = sg * 0.55 * e2
+		tgt["body_x"] += -0.2 * e2
+
+
+# Levou voadora: sai do chao dando uma cambalhota (pra tras se veio de frente) encolhido,
+# aterrissa agachado e sobe tonto.
+func _pose_kicked(p: float, cx: float) -> void:
+	var flip_t := 0.36
+	var way := -1.0 if cx >= -0.3 else 1.0
+	if p < flip_t:
+		var u := p / flip_t
+		tgt["hips_x"] = way * TAU * (u * u * (3.0 - 2.0 * u) * 0.6 + u * 0.4)
+		var tuck := sin(u * PI)
+		tgt["pivot_y"] = 0.1 * tuck
+		tgt["leg0_x"] = -1.3 * tuck - 0.2
+		tgt["leg1_x"] = -1.0 * tuck - 0.2
+		tgt["knee0"] = 1.7 * tuck + 0.2
+		tgt["knee1"] = 1.4 * tuck + 0.2
+		tgt["body_x"] = 0.55 * tuck - 0.3 * (1.0 - u)
+		tgt["head_x"] = 0.4 * tuck - 0.5 * (1.0 - u)
+		tgt["arm0_x"] = -0.8
+		tgt["arm1_x"] = -0.8
+		tgt["arm0_z"] = -1.3
+		tgt["arm1_z"] = 1.3
+	else:
+		var land := exp(-(p - flip_t) * 7.0)
+		tgt["pivot_y"] = -0.26 * land
+		tgt["knee0"] += 1.3 * land
+		tgt["knee1"] += 1.0 * land
+		tgt["leg0_x"] += -0.8 * land
+		tgt["leg1_x"] += -0.45 * land
+		tgt["body_x"] += 0.55 * land
+		tgt["arm0_z"] = -0.7 - 0.5 * land
+		tgt["arm1_z"] = 0.7 + 0.5 * land
+
+
+# Guarda quebrada: os bracos sao arrancados pros lados com o tronco indo pra tras; depois o corpo
+# despenca pra frente, cabeca baixa, bracos pendurados balancando, joelhos moles.
+func _pose_guard_broken(p: float) -> void:
+	var burst := exp(-p * 6.0)
+	var slump := _ease((p - 0.12) / 0.3)
+	var swing := sin(clock * 5.0)
+	tgt["body_x"] = -0.45 * burst + 0.6 * slump
+	tgt["head_x"] = -0.6 * burst + 0.6 * slump
+	tgt["body_z"] = swing * 0.12 * slump
+	tgt["head_z"] = -swing * 0.1 * slump
+	tgt["arm0_x"] = -0.7 * burst + (0.1 + swing * 0.18) * slump
+	tgt["arm1_x"] = -0.7 * burst + (0.1 - swing * 0.18) * slump
+	tgt["arm0_z"] = -1.7 * burst - 0.15
+	tgt["arm1_z"] = 1.7 * burst + 0.15
+	tgt["elb0"] = -0.6 * burst - 0.12
+	tgt["elb1"] = -0.6 * burst - 0.12
+	# joelhos dobrados com a coxa pra frente: o pe fica embaixo do quadril (senao parecia uma tabua caindo)
+	tgt["knee0"] = 0.3 + 0.45 * slump
+	tgt["knee1"] = 0.3 + 0.35 * slump
+	tgt["leg0_x"] = -0.5 * slump
+	tgt["leg1_x"] = -0.38 * slump
+	tgt["pivot_y"] = -0.05 * slump
+	tgt["pivot_z"] = -0.06 * slump
+	tgt["pivot_x"] = -0.08 * burst
+
+
+# No chao: p = segundos desde que caiu. As pernas saem de baixo e sobem enquanto o corpo deita,
+# quica ao bater, assenta de bracos abertos; perto de levantar ja vai sentando. Pisao: encolhe
+# num tranco (joelhos e bracos pra barriga) e solta.
+func _pose_down(p: float) -> void:
+	var up := 1.0 - _ease(p / 0.38)                # pernas no ar no comeco da queda
+	var bounce := 0.0
+	if p > 0.16:
+		bounce = absf(sin((p - 0.16) * 13.0)) * exp(-(p - 0.16) * 6.5) * 0.14
+	var rise := _ease(1.0 - down_left / 0.3)       # sentando pra levantar
+	# sentar = dobrar o tronco no quadril com as costas ainda no chao (girar o corpo inteiro pelo
+	# pe deixava ele flutuando)
+	tgt["pivot_x"] = -PI / 2.0
+	tgt["pivot_y"] = 0.17 + bounce
+	tgt["arm0_z"] = -1.3 + 0.7 * rise
+	tgt["arm1_z"] = 1.3 - 0.7 * rise
+	tgt["arm0_x"] = -1.3 * up + 0.5 * rise
+	tgt["arm1_x"] = -1.0 * up + 0.5 * rise
+	tgt["leg0_x"] = -0.2 - 1.35 * up - 0.8 * rise
+	tgt["leg1_x"] = 0.15 - 1.6 * up - 0.9 * rise
+	tgt["knee0"] = 0.5 * up + 1.5 * rise
+	tgt["knee1"] = 0.2 * up + 1.3 * rise
+	tgt["body_x"] = 0.45 * up + 1.15 * rise
+	tgt["head_x"] = 0.4 * up + 0.1 * rise
+	if stomp_t < 0.5:
+		var c := exp(-stomp_t * 6.0)
+		tgt["body_x"] += 0.85 * c
+		tgt["head_x"] += 0.5 * c
+		tgt["leg0_x"] += -1.25 * c
+		tgt["leg1_x"] += -1.05 * c
+		tgt["knee0"] += 1.5 * c
+		tgt["knee1"] += 1.3 * c
+		tgt["arm0_x"] += -1.1 * c
+		tgt["arm1_x"] += -1.1 * c
+		tgt["arm0_z"] += 0.95 * c
+		tgt["arm1_z"] += -0.95 * c
+		tgt["elb0"] = -0.22 - 1.2 * c
+		tgt["elb1"] = -0.22 - 1.2 * c
+		tgt["pivot_y"] += absf(sin(stomp_t * 15.0)) * 0.12 * c
+
+
 func _apply() -> void:
-	pivot.rotation.x = cur["pivot_x"]
+	pivot.rotation = Vector3(cur["pivot_x"], 0.0, cur["lean_z"])
 	pivot.position = Vector3(cur["sway"], cur["pivot_y"], cur["pivot_z"])
-	hips.rotation.z = cur["sway"] * 1.6
+	hips.rotation = Vector3(cur["hips_x"], cur["hips_y"], cur["sway"] * 1.6)
 	body.rotation = Vector3(cur["body_x"], cur["body_y"], cur["body_z"])
-	head.rotation.x = cur["head_x"]
+	head.rotation = Vector3(cur["head_x"], cur["head_y"], cur["head_z"])
 	legs[0].rotation = Vector3(cur["leg0_x"], 0.0, -cur["splay"])
 	legs[1].rotation = Vector3(cur["leg1_x"], 0.0, cur["splay"])
 	knees[0].rotation.x = cur["knee0"]

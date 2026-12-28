@@ -12,6 +12,7 @@ extends Node3D
 # A sala vai inteira no aviso de comeco, entao e identica em todas as maquinas.
 
 const CharScript = preload("res://auditado.gd")
+const Roupas = preload("res://roupas.gd")
 const Props = preload("res://prophunt_props.gd")
 const Estilo = preload("res://estilo.gd")
 const HudScript = preload("res://hud.gd")
@@ -36,7 +37,7 @@ const CAM_MIN := 2.0           # a camera tenta nao ficar mais perto que isso
 const CAM_HIDE := 1.25         # mais perto que isso, o proprio boneco some pra nao tampar a tela
 const L_CAM := 8               # camada de colisao que so a camera enxerga
 const EmoteWheel = preload("res://emotes.gd")
-const NET_VERSION := 3         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
+const NET_VERSION := 4         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
 const NET_PORT := 24565        # a mesma porta da corrida e das cadeiras (o pessoal ja liberou)
 const MAX_CLIENTS := 15
 const SNAP_EVERY := 2          # um retrato a cada N passos de fisica (60 / 2 = 30 por segundo)
@@ -181,6 +182,7 @@ func _ready() -> void:
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_lost)
 	_place_props()
+	add_child(preload("res://sons_prop.gd").new())      # passos, deslize, soco, relogio: o no observa a rodada sozinho
 	_show_setup()
 
 
@@ -1086,6 +1088,7 @@ func _start_round() -> void:
 			peer = int(src["peer"])
 			cfg["name"] = str(src["name"])
 		roster.append({"name": cfg["name"], "peer": peer, "cfg": cfg, "role": "cacador" if is_h else "escondido"})
+		Roupas.veste(cfg, peer, "cacador" if is_h else "escondido")
 	_place_props()
 	round_info = {"roster": roster, "layout": _encode_layout()}
 	_build_round(round_info, {})
@@ -2416,15 +2419,21 @@ func _cam_dir(pitch: float) -> Vector3:
 func _process(delta: float) -> void:
 	if state == SETUP:
 		return
+	# os corpos andam a 60 Hz: o desenho de cada um fica entre o passo anterior e o atual
+	for c in chars:
+		if is_instance_valid(c):
+			c.smooth_visual()
 	var v = _view_char()
 	if v == null:
 		return
 	if me == null and bots_only:
 		cam_yaw = lerp_angle(cam_yaw, atan2(-v.facing.x, -v.facing.z), clampf(delta * 2.0, 0.0, 1.0))
 	var rid: RID = v.get_rid()
-	var head: Vector3 = v.global_position + Vector3.UP * (1.6 if v.disguise == "" else v.height() + 0.45)
+	# a camera segue a posicao desenhada (lisa), nao a do passo de fisica (aos degraus)
+	var v_pos: Vector3 = v.smooth_visual()
+	var head: Vector3 = v_pos + Vector3.UP * (1.6 if v.disguise == "" else v.height() + 0.45)
 	if v.dead:
-		head = v.global_position + Vector3.UP * 0.8
+		head = v_pos + Vector3.UP * 0.8
 	var focus := head
 	if v.role == "cacador" and not v.dead:
 		# camera por cima do ombro; o ombro nao pode entrar na estante do lado
@@ -2532,6 +2541,7 @@ func _leave_net(msg: String) -> void:
 func _on_connected() -> void:
 	status = ""
 	rpc_id(1, "net_hello", str(HudScript.saved_name()), net_version_n)
+	rpc_id(1, "net_roupa", Roupas.carrega())
 	_setup_text()
 
 
@@ -2634,6 +2644,14 @@ func net_hello(player_name: String, version: int) -> void:
 	if state == HIDE or state == HUNT:
 		# rodada andando: ele assiste e entra na proxima
 		rpc_id(id, "net_start", round_info, {"state": state})
+
+
+# Roupa escolhida pelo cliente (guarda-roupa). Vem logo depois do net_hello; o host limpa o texto
+# antes de guardar (roupas.gd) e usa na hora de montar a lista.
+@rpc("any_peer", "call_remote", "reliable")
+func net_roupa(code: String) -> void:
+	if net_mode == "host":
+		Roupas.recebe(multiplayer.get_remote_sender_id(), code)
 
 
 @rpc("authority", "call_remote", "reliable")

@@ -13,6 +13,7 @@ extends Node3D
 
 const SentScript = preload("res://sentante.gd")
 const VolScript = preload("res://voluntario.gd")
+const Roupas = preload("res://roupas.gd")
 const Estilo = preload("res://estilo.gd")
 const Modelo = preload("res://modelo.gd")
 const HudScript = preload("res://hud.gd")
@@ -36,7 +37,7 @@ const ZAP_DIST := 0.8          # encostou a menos disso de uma travada: leva cho
 const THROW_CD := 2.0
 const WALL_SEGS := 48
 const RATE := 22050
-const NET_VERSION := 2         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
+const NET_VERSION := 3         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
 const NET_PORT := 24565        # a mesma porta da corrida (o pessoal ja liberou)
 const MAX_CLIENTS := 15
 const SNAP_EVERY := 2          # um retrato a cada N passos de fisica (60 / 2 = 30 por segundo)
@@ -698,6 +699,7 @@ func _start_game() -> void:
 		else:
 			cfg["name"] = str(names[i % names.size()])
 			roster.append({"name": cfg["name"], "peer": 0, "cfg": cfg})
+		Roupas.veste(cfg, int(roster[i]["peer"]))
 	_build_match(roster, {})
 	if net_mode == "host":
 		rpc("net_start", roster, {})
@@ -1679,6 +1681,7 @@ func _leave_net(msg: String) -> void:
 func _on_connected() -> void:
 	status = ""
 	rpc_id(1, "net_hello", str(HudScript.saved_name()), net_version_n)
+	rpc_id(1, "net_roupa", Roupas.carrega())
 	_setup_text()
 
 
@@ -1772,6 +1775,14 @@ func net_hello(player_name: String, version: int) -> void:
 		for c in chairs:
 			keep.append(int(c["id"]))
 		rpc_id(id, "net_start", roster, {"outs": out_order, "keep": keep, "round": round_n, "state": state})
+
+
+# Roupa escolhida pelo cliente (guarda-roupa). Vem logo depois do net_hello; o host limpa o texto
+# antes de guardar (roupas.gd) e usa na hora de montar a lista.
+@rpc("any_peer", "call_remote", "reliable")
+func net_roupa(code: String) -> void:
+	if net_mode == "host":
+		Roupas.recebe(multiplayer.get_remote_sender_id(), code)
 
 
 @rpc("authority", "call_remote", "reliable")

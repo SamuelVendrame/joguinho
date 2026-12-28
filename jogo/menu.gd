@@ -200,11 +200,13 @@ func _build_main() -> void:
 	var modes := HBoxContainer.new()
 	modes.add_theme_constant_override("separation", 8)
 	box.add_child(modes)
-	for m in [["DUELO", "res://duelo.tscn"], ["CADEIRAS", "res://cadeiras.tscn"], ["PROP HUNT", "res://prophunt.tscn"]]:
+	for m in [["DUELO", "res://duelo.tscn"], ["CADEIRAS", "res://cadeiras.tscn"], ["PROP HUNT", "res://prophunt.tscn"], ["FOTO 3X4", "res://foto.tscn"]]:
 		var path: String = m[1]
 		if ResourceLoader.exists(path):
 			var mb := _button(modes, str(m[0]), on_mode.bind(path), true)
 			mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# roupa do boneco a pe dos minigames (guarda_roupa.gd), do lado deles
+	_button(modes, "ROUPA", on_roupas, true).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	# PERSONALIZAR, CONTROLES e TELA CHEIA dividem a mesma linha, pra caber tudo em 720p
 	var opts := HBoxContainer.new()
 	opts.add_theme_constant_override("separation", 8)
@@ -635,6 +637,17 @@ func on_customize() -> void:
 	root.visible = false
 	if ui.has_signal("closed"):
 		ui.connect("closed", _on_custom_closed)
+
+
+# MEU PRESO: o jogador veste o voluntario que usa nos minigames (salva em user://preso.json).
+func on_roupas() -> void:
+	if custom_ui != null:
+		return
+	var ui = load("res://guarda_roupa.gd").new()
+	add_child(ui)
+	custom_ui = ui
+	root.visible = false
+	ui.connect("closed", _on_custom_closed)
 
 
 func _on_custom_closed() -> void:
