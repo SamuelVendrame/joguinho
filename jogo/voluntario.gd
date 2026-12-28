@@ -26,6 +26,8 @@ var eyes: Array = []
 var mouth_line: MeshInstance3D
 var mouth_open: MeshInstance3D
 var detail := true
+var guard := false     # lutador: punhos levantados quando esta parado ou andando
+var fp := false        # este boneco e visto pelos proprios olhos (camera na cabeca)
 var walk_phase := 0.0
 var clock := 0.0
 var cur := {}
@@ -318,32 +320,42 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 			tgt["body_x"] = 0.08
 			tgt["pivot_y"] = absf(cos(walk_phase)) * 0.03
 		"soco":
-			tgt["arm0_x"] = -0.6
-			tgt["elb0"] = -1.6
-			tgt["leg0_x"] = -0.25
-			tgt["leg1_x"] = 0.25
+			# a mao de tras fica na guarda; a da frente arma atras e estica
+			tgt["arm0_x"] = -1.0
+			tgt["elb0"] = -1.75
+			tgt["arm0_z"] = 0.25
+			tgt["leg0_x"] = -0.3
+			tgt["leg1_x"] = 0.3
 			tgt["knee1"] = 0.3
 			if p < 0.5:
-				tgt["arm1_x"] = 0.9
-				tgt["elb1"] = -1.9
-				tgt["body_y"] = 0.5
+				tgt["arm1_x"] = 0.5
+				tgt["elb1"] = -2.1
+				tgt["body_y"] = 0.0 if fp else 0.5
+				tgt["body_x"] = -0.05
 			else:
-				tgt["arm1_x"] = -1.55
+				# visto pelos proprios olhos o tronco nao gira (a camera nao gira junto) e o braco
+				# sobe e fecha pro meio da tela
+				tgt["arm1_x"] = -1.95 if fp else -1.55
+				tgt["arm1_z"] = -0.32 if fp else -0.1
 				tgt["elb1"] = -0.05
-				tgt["body_y"] = -0.45
-				tgt["body_x"] = 0.15
+				tgt["body_y"] = 0.0 if fp else -0.45
+				tgt["body_x"] = 0.0 if fp else 0.18
 		"parry":
-			tgt["arm0_x"] = -1.3
-			tgt["arm1_x"] = -1.3
-			tgt["elb0"] = -1.9
-			tgt["elb1"] = -1.9
-			tgt["arm0_z"] = 0.35
-			tgt["arm1_z"] = -0.35
-			tgt["leg0_x"] = -0.15
-			tgt["leg1_x"] = -0.15
-			tgt["knee0"] = 0.3
-			tgt["knee1"] = 0.3
-			tgt["body_x"] = -0.05
+			# os dois antebracos cruzados na frente do rosto; p = 0 na janela boa, 1 quando ja passou
+			var drop := clampf(p, 0.0, 1.0)
+			tgt["arm0_x"] = -1.5 + drop * 0.45
+			tgt["arm1_x"] = -1.5 + drop * 0.45
+			tgt["elb0"] = -1.5 - drop * 0.25
+			tgt["elb1"] = -1.5 - drop * 0.25
+			tgt["arm0_z"] = 0.6 - drop * 0.25
+			tgt["arm1_z"] = -0.6 + drop * 0.25
+			tgt["leg0_x"] = -0.3
+			tgt["leg1_x"] = 0.2
+			tgt["knee0"] = 0.35
+			tgt["knee1"] = 0.45
+			tgt["body_x"] = 0.12 - drop * 0.1
+			tgt["head_x"] = 0.15
+			tgt["pivot_y"] = -0.05
 		"rasteira":
 			tgt["pivot_x"] = -1.15
 			tgt["pivot_z"] = 0.55
@@ -390,7 +402,23 @@ func animate(delta: float, state: String, p: float = 0.0, speed: float = 0.0) ->
 		"triste":
 			tgt["head_x"] = 0.5
 			tgt["body_x"] = 0.22
-	var k := clampf(delta * 18.0, 0.0, 1.0)
+	if guard and (state == "parado" or state == "andando" or state == "pulo"):
+		# guarda de luta: punhos na altura do queixo, balancando de leve
+		var sway := sin(clock * 2.6) * 0.05
+		var step_sway := sin(walk_phase) * 0.12 if state == "andando" else 0.0
+		tgt["arm0_x"] = -1.0 + sway + step_sway
+		tgt["arm1_x"] = -0.95 - sway - step_sway
+		tgt["elb0"] = -1.75
+		tgt["elb1"] = -1.8
+		tgt["arm0_z"] = 0.25
+		tgt["arm1_z"] = -0.25
+		if state == "parado":
+			tgt["leg0_x"] = -0.18
+			tgt["leg1_x"] = 0.18
+			tgt["knee0"] = 0.2
+			tgt["knee1"] = 0.25
+			tgt["pivot_y"] = -0.02 + sin(clock * 2.6) * 0.008
+	var k := clampf(delta * (26.0 if (state == "soco" or state == "parry") else 18.0), 0.0, 1.0)
 	for key in POSE_KEYS:
 		cur[key] = lerpf(cur[key], tgt[key], k)
 	_apply()
@@ -418,13 +446,25 @@ func _apply() -> void:
 	elbows[1].rotation.x = cur["elb1"]
 
 
-# Primeira pessoa: esconde a cabeca (com cabelo e rosto) e o pescoco do boneco de quem esta
-# jogando, pra nao taparem a camera. Bracos e corpo continuam aparecendo.
+# Primeira pessoa: do boneco de quem esta jogando so os bracos aparecem. Cabeca, tronco e pernas
+# deixam de ser desenhados (nada do proprio corpo entra na frente da camera), mas continuam
+# fazendo sombra no chao.
 func set_first_person(on: bool) -> void:
+	fp = on
 	if head != null:
-		head.visible = not on
-	# o pescoco fica no tronco: e a unica peca dele acima da gola (y > 0.6)
+		_ghost(head, on)
+	for l in legs:
+		_ghost(l, on)
 	if body != null:
 		for c in body.get_children():
-			if c is MeshInstance3D and c.position.y > 0.6 and absf(c.position.x) < 0.01:
-				c.visible = not on
+			if c != head and not arms.has(c):
+				_ghost(c, on)
+
+
+func _ghost(n: Node, on: bool) -> void:
+	if n is Label3D or n is Decal:
+		n.visible = not on
+	elif n is GeometryInstance3D:
+		n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if on else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	for c in n.get_children():
+		_ghost(c, on)

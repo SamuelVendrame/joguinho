@@ -20,9 +20,14 @@ const PUNCH_PUSH := 6.5
 const PARRY_WINDOW := 0.25     # janela em que o parry funciona
 const PARRY_TIME := 0.6        # depois da janela fica aberto ate aqui
 const PARRY_STUN := 0.9
-const SWEEP_TIME := 0.45
-const SWEEP_SPEED := 9.0
-const SWEEP_CD := 1.0
+const SWEEP_TIME := 0.75        # tempo maximo deslizando
+const SWEEP_SPEED := 9.5        # arranque do deslize
+const SWEEP_BOOST := 3.5        # quem ja vinha correndo desliza mais (soma na velocidade que tinha)
+const SWEEP_MAX := 11.0
+const SWEEP_FRICTION := 10.0    # o chao vai freando
+const SWEEP_STOP := 2.2         # abaixo disso o deslize acabou
+const SWEEP_CD := 1.3
+const AIR_ACCEL := 9.0          # no ar quase nao muda de rumo: leva o embalo
 const SWEEP_DMG := 8.0
 const SWEEP_REACH := 1.05
 const RISE_TIME := 0.3         # levantando da rasteira: aberto pra soco
@@ -72,6 +77,7 @@ func setup(cfg: Dictionary) -> void:
 	model = VolScript.new()
 	add_child(model)
 	model.build(cfg)
+	model.guard = true
 
 
 func _start(s: String) -> void:
@@ -120,7 +126,7 @@ func step(delta: float) -> void:
 	var hv := Vector3(velocity.x, 0.0, velocity.z)
 	match state:
 		"livre":
-			hv = hv.move_toward(want * SPEED, ACCEL * delta)
+			hv = hv.move_toward(want * SPEED, (ACCEL if floor_now else AIR_ACCEL) * delta)
 			if aimed:
 				facing = look_dir
 			elif want.length() > 0.1:
@@ -144,8 +150,13 @@ func step(delta: float) -> void:
 				_start("rasteira")
 				sweep_hit = false
 				sweep_cd = SWEEP_CD
+				# desliza pro lado em que esta andando (parado: pra onde olha), levando o embalo
+				if want.length() > 0.1:
+					facing = want.normalized()
+				var along := maxf(0.0, hv.dot(facing))
+				hv = facing * minf(SWEEP_MAX, maxf(SWEEP_SPEED, along + SWEEP_BOOST))
 		"soco":
-			hv = hv.move_toward(facing * (1.5 if st < PUNCH_WINDUP else 0.0), ACCEL * delta)
+			hv = hv.move_toward(facing * (2.6 if st < PUNCH_WINDUP + 0.06 else 0.0), ACCEL * delta)
 			if st >= PUNCH_WINDUP and not punch_done:
 				punch_done = true
 				_punch()
@@ -157,9 +168,11 @@ func step(delta: float) -> void:
 				_start("livre")
 				parry_cd = 0.25
 		"rasteira":
-			hv = facing * lerpf(SWEEP_SPEED, 3.0, clampf(st / SWEEP_TIME, 0.0, 1.0))
+			# deslize de verdade: o embalo do comeco vai morrendo no atrito (e some se bater em algo)
+			if floor_now:
+				hv = hv.move_toward(Vector3.ZERO, SWEEP_FRICTION * delta)
 			_sweep_check()
-			if st >= SWEEP_TIME:
+			if st >= SWEEP_TIME or (st > 0.15 and hv.length() < SWEEP_STOP):
 				_start("levanta")
 		"levanta":
 			hv = hv.move_toward(Vector3.ZERO, ACCEL * 0.5 * delta)
@@ -202,7 +215,7 @@ func _animate(delta: float, floor_now: bool, speed: float) -> void:
 		"soco":
 			model.animate(delta, "soco", 0.2 if st < PUNCH_WINDUP else 0.8)
 		"parry":
-			model.animate(delta, "parry")
+			model.animate(delta, "parry", 0.0 if st <= PARRY_WINDOW else (st - PARRY_WINDOW) / (PARRY_TIME - PARRY_WINDOW))
 		"rasteira":
 			model.animate(delta, "rasteira")
 		"levanta":

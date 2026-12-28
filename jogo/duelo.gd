@@ -20,7 +20,7 @@ const MOUSE_SENS := 0.0026     # radianos por pixel de mouse
 const PITCH_MAX := 1.22        # limite de olhar pra cima/baixo (~70 graus)
 const FP_FOV := 92.0           # aberto: a luta e colada (menos de 1 m) e os bracos precisam caber na tela
 const FP_DROP := 0.0           # camera na altura dos olhos...
-const FP_AHEAD := -0.16        # ...um pouco recuada (na nuca): os proprios ombros e bracos entram na tela
+const FP_AHEAD := 0.13         # ...na frente do rosto: nada do proprio corpo entra na tela, so os bracos quando sobem
 const FP_PITCH := -0.18        # olhar inicial, levemente pra baixo
 const OVER_FOV := 46.0         # camera de cima (plateia)
 
@@ -40,7 +40,7 @@ const SKINS := [Color(0.94, 0.82, 0.72), Color(0.89, 0.79, 0.68), Color(0.84, 0.
 const HAIRS := [Color(0.11, 0.11, 0.12), Color(0.29, 0.17, 0.09), Color(0.42, 0.29, 0.17), Color(0.7, 0.26, 0.12),
 	Color(0.85, 0.7, 0.29), Color(0.73, 0.73, 0.71)]
 const STYLES := ["curto", "curto", "comprido", "coque", "careca"]
-const NET_VERSION := 1         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
+const NET_VERSION := 2         # muda quando o formato da rede muda; versoes diferentes nao jogam juntas
 const NET_PORT := 24565        # a mesma porta da corrida e das cadeiras
 const MAX_CLIENTS := 15
 const SNAP_EVERY := 2          # um retrato a cada N passos de fisica (60 / 2 = 30 por segundo)
@@ -174,6 +174,7 @@ func _build_world() -> void:
 
 	cam = Camera3D.new()
 	cam.fov = 46.0
+	cam.near = 0.04
 	cam.position = Vector3(0.0, 6.4, 9.6)
 	add_child(cam)
 	cam.look_at(Vector3(0.0, 0.8, 0.0), Vector3.UP)
@@ -865,7 +866,7 @@ func _bot_cmd(f, delta: float) -> Dictionary:
 		var roll := randf()
 		if dist < 1.35 and roll < 0.65:
 			out["punch"] = true
-		elif dist < 3.0 and roll > 0.7 and not near_edge and (me + dir * 3.0).length() < radius - 0.8:
+		elif dist < 3.0 and roll > 0.7 and not near_edge and (me + dir * 4.6).length() < radius - 0.8:
 			out["sweep"] = true
 	return out
 
@@ -1218,7 +1219,8 @@ func _first_person(mine, delta: float) -> void:
 		# no cliente o corpo vira junto com o mouse na hora, sem esperar o host
 		mine.rotation.y = look_yaw if test_keys == null else float(test_keys[2])
 	var head: Node3D = mine.model.head
-	var ahead := Vector3(sin(mine.rotation.y), 0.0, cos(mine.rotation.y)) * FP_AHEAD
+	var look_now := look_yaw if test_keys == null else float(test_keys[2])
+	var ahead := Vector3(sin(look_now), 0.0, cos(look_now)) * FP_AHEAD
 	var eye := head.global_position + ahead - Vector3.UP * FP_DROP
 	eye.y = maxf(eye.y, 0.3)
 	fp_eye = fp_eye.lerp(eye, clampf(delta * 22.0, 0.0, 1.0))
@@ -1229,8 +1231,13 @@ func _first_person(mine, delta: float) -> void:
 		roll = sin(Time.get_ticks_msec() * 0.012) * 0.07
 	elif mine.state == "caido" or mine.state == "ko":
 		roll = 0.3
+	elif mine.state == "rasteira":
+		roll = -0.12
 	fp_roll = lerpf(fp_roll, roll, clampf(delta * 10.0, 0.0, 1.0))
 	var yaw := look_yaw if test_keys == null else float(test_keys[2])
+	# deslizando o campo de visao abre (sensacao de velocidade) e volta quando levanta
+	var want_fov := FP_FOV + (14.0 if mine.state == "rasteira" else 0.0)
+	cam.fov = lerpf(cam.fov, want_fov, clampf(delta * 9.0, 0.0, 1.0))
 	cam.position = fp_eye
 	cam.rotation = Vector3(look_pitch, yaw + PI, fp_roll)
 
